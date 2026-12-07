@@ -29,6 +29,8 @@ DIRECTIONS = ("upcoming", "past")
 KINDS = ("event", "training", "maintenance", "reservation")
 MAX_LIMIT = 20
 DEFAULT_LIMIT = 5
+# Longest subject sent to EventManager; a few words are all it needs.
+MAX_QUERY_CHARS = 200
 # Longest description kept per occurrence; EventManager already cuts to 500.
 DESCRIPTION_CHARS = 600
 SOURCE_NAME = "events calendar"
@@ -186,8 +188,9 @@ def parse_arguments(raw: str | dict[str, Any] | None) -> EventQuery:
         arguments = raw
     if not isinstance(arguments, dict):
         raise ToolArgumentError("the arguments must be a JSON object")
+    subject = _text_argument(arguments, "query")
     query = EventQuery(
-        query=_text_argument(arguments, "query"),
+        query=subject[:MAX_QUERY_CHARS].strip() if subject else None,
         direction=_choice_argument(arguments, "direction", DIRECTIONS) or "upcoming",
         start=_date_argument(arguments, "start"),
         end=_date_argument(arguments, "end"),

@@ -109,6 +109,13 @@ def test_every_argument_is_read() -> None:
     }
 
 
+def test_long_queries_are_cut() -> None:
+    query = parse_arguments({"query": "laser " * 100}).query
+    assert query is not None
+    assert len(query) <= 200
+    assert query.startswith("laser laser")
+
+
 def test_dates_with_a_time_keep_the_date() -> None:
     assert parse_arguments({"start": "2026-12-12T00:00:00"}).start == date(2026, 12, 12)
 
