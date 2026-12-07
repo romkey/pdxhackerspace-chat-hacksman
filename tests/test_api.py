@@ -1,9 +1,11 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
+from datetime import datetime
 
 # Any: request bodies are JSON.
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -53,6 +55,7 @@ def fake_llm(monkeypatch: pytest.MonkeyPatch) -> list[list[ContextChunk]]:
         question: str,
         context: list[ContextChunk],
         history: list[ChatTurn] | None = None,
+        now: datetime | None = None,
     ) -> LlmResult:
         calls.append(context)
         return llm_result()
@@ -92,6 +95,46 @@ def fake_retrieve(
 
     monkeypatch.setattr(RagService, "retrieve", retrieve)
     return queries
+
+
+def test_chat_gives_the_model_the_spaces_local_time(
+    make_client: MakeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_retrieve(monkeypatch)
+    seen: list[datetime | None] = []
+
+    async def chat(
+        self: LlmService, *, now: datetime | None = None, **kwargs: Any
+    ) -> LlmResult:  # Any: chat's other keywords.
+        seen.append(now)
+        return llm_result()
+
+    monkeypatch.setattr(LlmService, "chat", chat)
+    with make_client(space_timezone="Pacific/Auckland") as client:
+        assert client.post("/api/chat", json={"question": "PPE?"}).status_code == 200
+    assert seen[0] is not None
+    assert seen[0].tzinfo == ZoneInfo("Pacific/Auckland")
+
+
+def test_streamed_chat_gives_the_model_the_spaces_local_time(
+    make_client: MakeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_retrieve(monkeypatch)
+    seen: list[datetime | None] = []
+
+    async def chat_stream(
+        self: LlmService, *, state: StreamState, now: datetime | None = None, **kwargs: Any
+    ) -> AsyncIterator[str]:  # Any: chat_stream's other keywords.
+        seen.append(now)
+        state.parts.append("ok [1]")
+        yield "ok [1]"
+        state.result = llm_result("ok [1]")
+
+    monkeypatch.setattr(LlmService, "chat_stream", chat_stream)
+    with make_client() as client:
+        client.post("/api/chat", json={"question": "PPE?", "stream": True})
+    assert seen[0] is not None
+    assert seen[0].tzinfo == ZoneInfo("America/Los_Angeles")
 
 
 def test_healthz_reports_version(make_client: MakeClient) -> None:
@@ -283,6 +326,7 @@ def test_chat_endpoint_returns_502_when_llm_fails(
         question: str,
         context: list[ContextChunk],
         history: list[ChatTurn] | None = None,
+        now: datetime | None = None,
     ) -> LlmResult:
         raise LlmError("model transport failed")
 
@@ -460,6 +504,7 @@ def test_history_is_rewritten_into_the_search_query_and_sent_to_the_model(
         question: str,
         context: list[ContextChunk],
         history: list[ChatTurn] | None = None,
+        now: datetime | None = None,
     ) -> LlmResult:
         seen.append(history or [])
         return llm_result()

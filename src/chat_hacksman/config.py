@@ -13,6 +13,7 @@ from pathlib import Path
 
 # Any: LLM_EXTRA_BODY is arbitrary JSON for the chat server.
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from chat_hacksman.rerank import RERANK_APIS, RerankApi
 
@@ -191,6 +192,17 @@ def _rerank_api(env: Mapping[str, str]) -> RerankApi:
     raise ConfigError(f"RERANK_API must be one of {', '.join(RERANK_APIS)}, not {value!r}")
 
 
+def _timezone(env: Mapping[str, str], name: str, default: str) -> str:
+    value = env.get(name, "").strip() or default
+    try:
+        ZoneInfo(value)
+    except ZoneInfoNotFoundError, ValueError:
+        raise ConfigError(
+            f"{name} must be an IANA timezone such as America/Los_Angeles, not {value!r}"
+        ) from None
+    return value
+
+
 def _split(value: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
@@ -228,6 +240,8 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
     log_level: str = "INFO"
+    # The space's timezone: the bot's idea of "now" and "today".
+    space_timezone: str = "America/Los_Angeles"
     repo_url: str = "https://github.com/romkey/pdxhackerspace-chat-hacksman"
     topics_url: str = "https://members.pdxhackerspace.org/rag.json"
     topics_cache_ttl_seconds: int = 300
@@ -291,6 +305,10 @@ class Settings:
     sentry_dsn: str | None = None
 
     @property
+    def tz(self) -> ZoneInfo:
+        return ZoneInfo(self.space_timezone)
+
+    @property
     def local_login_enabled(self) -> bool:
         return bool(self.local_login_username and self.local_login_password)
 
@@ -343,6 +361,7 @@ class Settings:
             host=env.get("APP_HOST", "").strip() or cls.host,
             port=port,
             log_level=log_level,
+            space_timezone=_timezone(env, "SPACE_TIMEZONE", cls.space_timezone),
             repo_url=env.get("REPO_URL", "").strip() or cls.repo_url,
             topics_url=_url(env, "RAG_TOPICS_URL", cls.topics_url),
             topics_cache_ttl_seconds=_int(

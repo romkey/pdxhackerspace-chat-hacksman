@@ -1,7 +1,8 @@
 import asyncio
 import json
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from chat_hacksman.llm import (
     StreamState,
     build_system_prompt,
     citations,
+    format_now,
     format_source,
     stream_phases,
 )
@@ -30,7 +32,7 @@ def test_system_prompt_is_rules_then_bot_prompt_then_sources() -> None:
     prompt = build_system_prompt("Member bot.", [_chunk("Fob in.", title="Access")], NOW)
     assert prompt.startswith(ANSWERING_RULES)
     assert prompt.index("Member bot.") > len(ANSWERING_RULES)
-    assert "Today is 2026-11-17." in prompt
+    assert "Now: Tuesday, November 17, 2026, 12:00 PM UTC (2026-11-17T12:00+00:00)." in prompt
     assert prompt.endswith(
         'Sources:\n<source id="1" title="Access" from="hs_member">\nFob in.\n</source>'
     )
@@ -38,6 +40,48 @@ def test_system_prompt_is_rules_then_bot_prompt_then_sources() -> None:
 
 def test_system_prompt_without_sources_says_none() -> None:
     assert build_system_prompt("p", [], NOW).endswith("Sources:\n(none)")
+
+
+PACIFIC = ZoneInfo("America/Los_Angeles")
+
+
+def test_now_is_written_out_with_weekday_and_zone() -> None:
+    now = datetime(2026, 12, 7, 15, 42, 30, tzinfo=PACIFIC)
+    assert format_now(now) == "Monday, December 7, 2026, 3:42 PM PST (2026-12-07T15:42-08:00)"
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "clock"),
+    [(0, 5, "12:05 AM"), (11, 59, "11:59 AM"), (12, 0, "12:00 PM"), (23, 1, "11:01 PM")],
+)
+def test_now_uses_a_twelve_hour_clock(hour: int, minute: int, clock: str) -> None:
+    assert f", {clock} PST " in format_now(datetime(2026, 1, 1, hour, minute, tzinfo=PACIFIC))
+
+
+def test_now_in_the_evening_is_still_the_local_day() -> None:
+    # 6 PM Pacific is already the next day in UTC: the old prompt's bug.
+    utc = datetime(2026, 12, 8, 2, 0, tzinfo=UTC)
+    local = utc.astimezone(PACIFIC)
+    prompt = build_system_prompt("p", [], local)
+    assert "Now: Monday, December 7, 2026, 6:00 PM PST" in prompt
+    assert "December 8" not in prompt
+
+
+def test_now_follows_daylight_saving_time() -> None:
+    # US clocks went back an hour at 2 AM PDT on November 1, 2026.
+    before = datetime(2026, 11, 1, 8, 30, tzinfo=UTC)
+    after = before + timedelta(hours=1)
+    assert format_now(before.astimezone(PACIFIC)) == (
+        "Sunday, November 1, 2026, 1:30 AM PDT (2026-11-01T01:30-07:00)"
+    )
+    assert format_now(after.astimezone(PACIFIC)) == (
+        "Sunday, November 1, 2026, 1:30 AM PST (2026-11-01T01:30-08:00)"
+    )
+
+
+def test_answering_rules_say_to_use_the_now_line() -> None:
+    assert "Now line" in ANSWERING_RULES
+    assert "weekday" in ANSWERING_RULES
 
 
 def test_source_attributes() -> None:
@@ -83,6 +127,36 @@ def _completion(content: object = "ok", **extra: object) -> httpx.Response:
         "usage": {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16},
     }
     return httpx.Response(200, json=body | extra)
+
+
+def test_chat_and_stream_send_the_given_now(mock_http: Callable[[Handler], None]) -> None:
+    systems: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        systems.append(body["messages"][0]["content"])
+        if body["stream"]:
+            chunk = {"choices": [{"delta": {"content": "ok"}, "finish_reason": "stop"}]}
+            return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+        return _completion()
+
+    mock_http(handler)
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    settings = AppSettings(system_prompt="p")
+    now = datetime(2026, 12, 12, 14, 0, tzinfo=PACIFIC)
+
+    async def run() -> None:
+        await service.chat(settings=settings, question="q", context=[], now=now)
+        state = StreamState()
+        async for _ in service.chat_stream(
+            settings=settings, question="q", context=[], state=state, now=now
+        ):
+            pass
+
+    asyncio.run(run())
+    line = "Now: Saturday, December 12, 2026, 2:00 PM PST (2026-12-12T14:00-08:00)."
+    assert len(systems) == 2
+    assert all(line in system for system in systems)
 
 
 def test_chat_uses_openai_chat_completions(mock_http: Callable[[Handler], None]) -> None:
