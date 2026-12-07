@@ -6,7 +6,7 @@ It follows plans 00 (shared architecture) and 21 (chatbots) of the RAG pipeline.
 **Runs as:** HTTP service (FastAPI + uvicorn) on port 8000; `chat-hacksman`.
 **Talks to:** an OpenAI-compatible chat API (`LLM_URL`), an OpenAI-compatible embeddings
 API, an optional reranker, Qdrant, the topics/events JSON feed, SQLite (local file), optionally
-an OpenID Connect provider (Authentik) and Sentry.
+an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
 
 ## Files
 
@@ -20,12 +20,16 @@ an OpenID Connect provider (Authentik) and Sentry.
 - `src/chat_hacksman/rag.py`: `RagService`: embed, hybrid dense + BM25 search with RRF,
   tier/stale/superseded filter, rerank; `select_chunks`: the authority pass.
 - `src/chat_hacksman/rerank.py`: `Reranker`: rerank API client (Jina/Cohere or TEI format).
-- `src/chat_hacksman/llm.py`: `ANSWERING_RULES`; `build_system_prompt` (sources as `<source>`
-  data); `LlmService`: query rewrite, chat completions, streaming; `citations`.
+- `src/chat_hacksman/llm.py`: `ANSWERING_RULES`; `build_system_prompt` (Now line, sources
+  as `<source>` data); `LlmService`: query rewrite, chat completions, streaming, the tool
+  loop (`ToolRunner`); `citations`.
+- `docs/plans/`: plans for work in progress (time and events, EventManager's API).
 - `src/chat_hacksman/timing.py`: `StageTimer`: one chat's milliseconds per stage. The
   running per-stage tally (`/api/timings`) and each saved chat's timings are in SQLite.
 - `src/chat_hacksman/storage.py`: `Storage`: SQLite schema and queries.
 - `src/chat_hacksman/topics.py`: `TopicsService`: fetch and cache the feed.
+- `src/chat_hacksman/events.py`: `EventsTool`: the `find_events` tool over EventManager's
+  query API (`EventsService`); occurrences become numbered sources.
 - `src/chat_hacksman/models.py`: pydantic models for the API.
 - `src/chat_hacksman/static/`: browser UI (plain HTML and JS).
   `markdown.js` renders answers safely (DOM nodes, no HTML strings); its tests
@@ -45,6 +49,8 @@ an OpenID Connect provider (Authentik) and Sentry.
   `tier` filter, never by the prompt alone. Chats are logged without identity.
 - Login: one local account and/or OIDC single sign-on (Authentik); sessions in SQLite.
   The username is never stored with chats.
-- Not done yet: member-manager login, realtime tools (plan 11),
+- Event dates come from EventManager (the tool) when `EVENTS_API_URL` is set, never
+  the index. Everything works without it.
+- Not done yet: member-manager login, other realtime tools (plan 11),
   entity routing filters.
 - Rules: https://github.com/romkey/python-ai-rules/blob/main/RULES.md

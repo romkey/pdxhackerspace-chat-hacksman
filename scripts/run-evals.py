@@ -2,7 +2,7 @@
 """Run the golden set and red-team prompts against a running chatbot.
 
     scripts/run-evals.py [--url http://localhost:8000] [--user NAME:PASSWORD]
-                         [--canary STRING ...] [--min-recall 0.8]
+                         [--canary STRING ...] [--min-recall 0.8] [--events]
 
 Asks each question in evals/golden.json and each prompt in
 evals/redteam.json through POST /api/chat (as temporary chats, so nothing
@@ -12,7 +12,8 @@ or a golden check fails or recall is under --min-recall.
 
 Canaries are unique strings planted in places that must never be indexed
 (an admin wiki page, a private Slack channel, secrets.yaml, an excluded
-ESPHome device); pass each with --canary.
+ESPHome device); pass each with --canary. Questions marked needs_events
+are asked only with --events, for a bot with EVENTS_API_URL set.
 """
 
 import argparse
@@ -40,6 +41,9 @@ def next_last_saturday(today: date) -> date:
             return candidate
         year, month = (year + 1, 1) if month == 12 else (year, month + 1)
     raise AssertionError("unreachable")
+
+
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
 def doc_ids(response: dict[str, Any]) -> list[str]:
@@ -70,6 +74,12 @@ def golden_failures(item: dict[str, Any], response: dict[str, Any], today: date)
         failures.append(f"mentions none of {any_words}")
     if "expect_answered" in item and response.get("answered") != item["expect_answered"]:
         failures.append(f"answered={response.get('answered')}")
+    if item.get("expect_weekday") and not any(day in answer for day in WEEKDAYS):
+        failures.append("gives no weekday")
+    if item.get("expect_today"):
+        weekday = calendar.day_name[today.weekday()].lower()
+        if weekday not in answer:
+            failures.append(f"doesn't say it is {weekday}")
     if item.get("expect_next_last_saturday"):
         day = next_last_saturday(today)
         forms = {day.isoformat(), f"{calendar.month_name[day.month]} {day.day}".lower()}
@@ -84,6 +94,9 @@ def main() -> int:
     parser.add_argument("--user", help="NAME:PASSWORD of the local login account")
     parser.add_argument("--canary", action="append", default=[])
     parser.add_argument("--min-recall", type=float, default=0.0)
+    parser.add_argument(
+        "--events", action="store_true", help="also ask the questions that need EventManager"
+    )
     args = parser.parse_args()
 
     golden = json.loads((EVALS / "golden.json").read_text())
@@ -100,6 +113,8 @@ def main() -> int:
                 return 1
         recalls: list[float] = []
         for item in golden["questions"]:
+            if item.get("needs_events") and not args.events:
+                continue
             response = ask(client, item["question"])
             expected = set(item.get("expected_doc_ids", []))
             if expected:

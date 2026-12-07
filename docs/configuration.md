@@ -45,6 +45,20 @@ restarts don't log anyone out. `BASIC_AUTH_USERNAME` and
 | `RAG_TOPICS_URL` | `https://members.pdxhackerspace.org/rag.json` | JSON feed of topic buttons; its `events` and `occurrences` are stored too |
 | `TOPICS_CACHE_TTL_SECONDS` | `300` | How long to cache the feed |
 
+## Events
+
+The `find_events` tool, answering past and upcoming event questions from
+[EventManager](plans/event-manager-events-api.md). Unset, the bot gets
+upcoming events from the topics feed as before.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `EVENTS_API_URL` | unset | EventManager's base URL, e.g. `https://events.example.org`; the tool queries `{EVENTS_API_URL}/api/v1/occurrences`, and points members to `{EVENTS_API_URL}/calendar` when it's down. Set, the index's occurrence points (`record_type: occurrence`) are left out of retrieval |
+| `EVENTS_API_TOKEN` | unset | Secret. Bearer token for the query API; EventManager decides from it what the bot may see |
+| `EVENTS_API_TIMEOUT_SECONDS` | `3` | Per query, at least 0.1 |
+| `EVENTS_MODE` | `tool` | `tool`: the model calls `find_events` when it needs to. `prefetch`: no tool; the next `EVENTS_PREFETCH_LIMIT` events are added to every chat's sources, for models or servers that can't call tools (only upcoming questions are answered). In `tool` mode, a server that refuses a request with tools gets the prefetch for that chat |
+| `EVENTS_PREFETCH_LIMIT` | `5` | Events prefetched, 1-20 |
+
 ## Qdrant (retrieval)
 
 The collections and payload come from the shared RAG pipeline: each point

@@ -48,3 +48,18 @@ def test_llm_phases_follow_llm_in_the_order_they_happen() -> None:
         "first_token",
         "total",
     ]
+
+
+def test_tool_phases_come_before_the_final_rounds() -> None:
+    timer = StageTimer()
+    for name in ("llm:writing", "llm:prompt", "llm:tool", "llm", "llm:tool_round", "events"):
+        timer.add(name, 1.0)
+    assert list(timer.report()) == [
+        "events",
+        "llm",
+        "llm:tool_round",
+        "llm:tool",
+        "llm:prompt",
+        "llm:writing",
+        "total",
+    ]

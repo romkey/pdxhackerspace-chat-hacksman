@@ -12,10 +12,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 # Any: LLM_EXTRA_BODY is arbitrary JSON for the chat server.
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from chat_hacksman.rerank import RERANK_APIS, RerankApi
+
+EventsMode = Literal["tool", "prefetch"]
+EVENTS_MODES: tuple[EventsMode, ...] = ("tool", "prefetch")
 
 # Variables from before the chat API became OpenAI-compatible, and what
 # replaced them. Setting one stops the app, so a stale .env can't silently
@@ -203,6 +206,21 @@ def _timezone(env: Mapping[str, str], name: str, default: str) -> str:
     return value
 
 
+def _events_mode(env: Mapping[str, str]) -> EventsMode:
+    value = env.get("EVENTS_MODE", "").strip().lower() or "tool"
+    for mode in EVENTS_MODES:
+        if value == mode:
+            return mode
+    raise ConfigError(f"EVENTS_MODE must be one of {', '.join(EVENTS_MODES)}, not {value!r}")
+
+
+def _events_prefetch_limit(env: Mapping[str, str]) -> int:
+    value = _int(env, "EVENTS_PREFETCH_LIMIT", 5, minimum=1)
+    if value > 20:
+        raise ConfigError(f"EVENTS_PREFETCH_LIMIT must be at most 20, not {value}")
+    return value
+
+
 def _split(value: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
@@ -290,6 +308,15 @@ class Settings:
     # Merged into every chat request body, e.g. to turn reasoning off.
     llm_extra_body: dict[str, Any] = field(default_factory=dict)
     default_system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    # EventManager's query API, for the find_events tool. Unset: no tool;
+    # upcoming events come from the topics feed as before.
+    events_api_url: str | None = None
+    events_api_token: str | None = None
+    events_api_timeout_seconds: float = 3.0
+    # tool: the model calls find_events. prefetch: the next events are added
+    # to every chat's sources, for models that can't call tools.
+    events_mode: EventsMode = "tool"
+    events_prefetch_limit: int = 5
     # The one local account; both or neither.
     local_login_username: str | None = None
     local_login_password: str | None = None
@@ -307,6 +334,10 @@ class Settings:
     @property
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.space_timezone)
+
+    @property
+    def events_enabled(self) -> bool:
+        return self.events_api_url is not None
 
     @property
     def local_login_enabled(self) -> bool:
@@ -415,6 +446,13 @@ class Settings:
             default_system_prompt=(
                 env.get("DEFAULT_SYSTEM_PROMPT", "").strip() or cls.default_system_prompt
             ),
+            events_api_url=_optional_url(env, "EVENTS_API_URL"),
+            events_api_token=_optional(env, "EVENTS_API_TOKEN"),
+            events_api_timeout_seconds=_float(
+                env, "EVENTS_API_TIMEOUT_SECONDS", cls.events_api_timeout_seconds, minimum=0.1
+            ),
+            events_mode=_events_mode(env),
+            events_prefetch_limit=_events_prefetch_limit(env),
             local_login_username=local_username,
             local_login_password=local_password,
             oidc_issuer=oidc_issuer,

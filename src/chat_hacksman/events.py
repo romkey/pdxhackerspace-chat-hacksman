@@ -1,0 +1,426 @@
+"""Events from EventManager's query API, as the model's find_events tool.
+
+EventManager (GET {EVENTS_API_URL}/api/v1/occurrences, see
+docs/plans/event-manager-events-api.md) answers which occurrences match a
+subject in a time window, past or future. Each occurrence it returns
+becomes a numbered source, so the model cites it like any other.
+"""
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import date, datetime
+from time import perf_counter
+
+# Any: the tool's arguments and EventManager's answers are untyped JSON.
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from chat_hacksman.llm import ToolOutcome, format_now, format_source
+from chat_hacksman.models import ContextChunk
+
+logger = logging.getLogger(__name__)
+
+TOOL_NAME = "find_events"
+OCCURRENCES_PATH = "/api/v1/occurrences"
+DIRECTIONS = ("upcoming", "past")
+KINDS = ("event", "training", "maintenance", "reservation")
+MAX_LIMIT = 20
+DEFAULT_LIMIT = 5
+# Longest description kept per occurrence; EventManager already cuts to 500.
+DESCRIPTION_CHARS = 600
+SOURCE_NAME = "events calendar"
+CHECKING = "Checking the calendar…"
+
+FIND_EVENTS_TOOL: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": TOOL_NAME,
+        "description": (
+            "Look up the space's calendar: events, classes, training sessions, "
+            "maintenance windows and equipment reservations, upcoming or past. "
+            "Use it for any question about when something happens or happened, "
+            "or what is on at a given time. Each occurrence comes back as a "
+            "numbered source to cite."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": (
+                        "What it is about, in a few words: 'laser cutter training', "
+                        "'Dorkbot', 'open house'. Leave out to list everything in "
+                        "the window."
+                    ),
+                },
+                "direction": {
+                    "type": "string",
+                    "enum": list(DIRECTIONS),
+                    "description": (
+                        "upcoming: from now on, soonest first (the default). "
+                        "past: before now, most recent first."
+                    ),
+                },
+                "start": {
+                    "type": "string",
+                    "description": (
+                        "First local date to include, YYYY-MM-DD. Use with end for "
+                        "a particular day, weekend, week or month."
+                    ),
+                },
+                "end": {
+                    "type": "string",
+                    "description": "Last local date to include, YYYY-MM-DD.",
+                },
+                "kind": {
+                    "type": "string",
+                    "enum": list(KINDS),
+                    "description": "Only this kind of calendar entry.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_LIMIT,
+                    "description": f"How many to return, 1-{MAX_LIMIT}; default {DEFAULT_LIMIT}.",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
+}
+
+
+class EventsError(RuntimeError):
+    """EventManager couldn't be reached or gave an unusable answer."""
+
+
+class EventsRequestError(EventsError):
+    """EventManager refused the query (HTTP 400); the message says why."""
+
+
+class ToolArgumentError(ValueError):
+    """The model's arguments to find_events are unusable; the message says why."""
+
+
+@dataclass(frozen=True, slots=True)
+class EventQuery:
+    query: str | None = None
+    direction: str = "upcoming"
+    start: date | None = None
+    end: date | None = None
+    kind: str | None = None
+    limit: int = DEFAULT_LIMIT
+
+    def params(self) -> dict[str, str]:
+        out = {"direction": self.direction, "limit": str(self.limit)}
+        if self.query:
+            out["q"] = self.query
+        if self.start:
+            out["start"] = self.start.isoformat()
+        if self.end:
+            out["end"] = self.end.isoformat()
+        if self.kind:
+            out["kind"] = self.kind
+        return out
+
+    def describe(self) -> str:
+        """For the log: what was asked, never more."""
+        return " ".join(f"{key}={value!r}" for key, value in self.params().items())
+
+
+def _text_argument(arguments: dict[str, Any], name: str) -> str | None:
+    value = arguments.get(name)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ToolArgumentError(f"{name} must be a string")
+    return value.strip() or None
+
+
+def _date_argument(arguments: dict[str, Any], name: str) -> date | None:
+    text = _text_argument(arguments, name)
+    if text is None:
+        return None
+    try:
+        return date.fromisoformat(text[:10]) if len(text) >= 10 else date.fromisoformat(text)
+    except ValueError:
+        raise ToolArgumentError(f"{name} must be a date as YYYY-MM-DD, not {text!r}") from None
+
+
+def _limit_argument(arguments: dict[str, Any]) -> int:
+    value = arguments.get("limit")
+    if value is None:
+        return DEFAULT_LIMIT
+    if isinstance(value, str) and value.strip().isdigit():
+        value = int(value.strip())
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ToolArgumentError(f"limit must be a whole number from 1 to {MAX_LIMIT}")
+    return max(1, min(MAX_LIMIT, value))
+
+
+def _choice_argument(arguments: dict[str, Any], name: str, choices: tuple[str, ...]) -> str | None:
+    text = _text_argument(arguments, name)
+    if text is None:
+        return None
+    if text.lower() not in choices:
+        raise ToolArgumentError(f"{name} must be one of {', '.join(choices)}, not {text!r}")
+    return text.lower()
+
+
+def parse_arguments(raw: str | dict[str, Any] | None) -> EventQuery:
+    """find_events' arguments, as the model sent them (a JSON object, as text
+    or already parsed), checked. Raises ToolArgumentError saying what to fix."""
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        arguments: Any = {}
+    elif isinstance(raw, str):
+        try:
+            arguments = json.loads(raw)
+        except ValueError:
+            raise ToolArgumentError("the arguments must be a JSON object") from None
+    else:
+        arguments = raw
+    if not isinstance(arguments, dict):
+        raise ToolArgumentError("the arguments must be a JSON object")
+    query = EventQuery(
+        query=_text_argument(arguments, "query"),
+        direction=_choice_argument(arguments, "direction", DIRECTIONS) or "upcoming",
+        start=_date_argument(arguments, "start"),
+        end=_date_argument(arguments, "end"),
+        kind=_choice_argument(arguments, "kind", KINDS),
+        limit=_limit_argument(arguments),
+    )
+    if query.start and query.end and query.start > query.end:
+        raise ToolArgumentError("start must not be after end")
+    return query
+
+
+def _string(item: dict[str, Any], key: str) -> str:
+    value = item.get(key)
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return str(value)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _local_time(text: str, tz: ZoneInfo) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return moment.astimezone(tz) if moment.tzinfo else moment.replace(tzinfo=tz)
+
+
+def when_text(item: dict[str, Any], tz: ZoneInfo) -> str:
+    """When an occurrence is: EventManager's own words if it gave them,
+    else worked out here from starts_at and ends_at."""
+    given = _string(item, "when_text")
+    if given:
+        return given
+    starts = _local_time(_string(item, "starts_at"), tz)
+    if starts is None:
+        return _string(item, "starts_at") or "unknown time"
+    text = format_now(starts).split(" (", 1)[0]
+    ends = _local_time(_string(item, "ends_at"), tz)
+    if ends is not None and ends > starts:
+        end_text = format_now(ends).split(" (", 1)[0]
+        same_day = ends.date() == starts.date()
+        # "Saturday, December 12, 2026, 2:00 PM PST" -> "4:00 PM PST" on the same day.
+        text += f" to {end_text.split(', ', 3)[3] if same_day else end_text}"
+    return text
+
+
+def _rsvp_text(rsvp: Any) -> str:
+    if not isinstance(rsvp, dict) or not rsvp.get("enabled"):
+        return ""
+    capacity, left = rsvp.get("capacity"), rsvp.get("spots_left")
+    if isinstance(capacity, int) and isinstance(left, int):
+        return f"open, {left} of {capacity} spots left" if left > 0 else "full"
+    return "open"
+
+
+def occurrence_chunk(item: dict[str, Any], tz: ZoneInfo, fetched_at: datetime) -> ContextChunk:
+    """One occurrence from EventManager as a source the model can cite."""
+    title = _string(item, "title") or "Untitled event"
+    lines = [title]
+    when = when_text(item, tz)
+    relative = _string(item, "relative_text")
+    lines.append(f"When: {when}{f' ({relative})' if relative else ''}")
+    status = _string(item, "status") or "scheduled"
+    status_text = _string(item, "status_text")
+    lines.append(f"Status: {status}{f': {status_text}' if status_text else ''}")
+    kind = _string(item, "kind")
+    if kind and kind != "event":
+        lines.append(f"Kind: {kind}")
+    for label, key in (
+        ("Equipment", "resource"),
+        ("Where", "location"),
+        ("Open to", "open_to"),
+        ("Repeats", "recurrence_text"),
+    ):
+        value = _string(item, key)
+        if value:
+            lines.append(f"{label}: {value}")
+    hosts = item.get("hosts")
+    if isinstance(hosts, list):
+        names = [name.strip() for name in hosts if isinstance(name, str) and name.strip()]
+        if names:
+            lines.append(f"Hosts: {', '.join(names)}")
+    rsvp = _rsvp_text(item.get("rsvp"))
+    if rsvp:
+        lines.append(f"RSVP: {rsvp}")
+    description = _string(item, "description")
+    if description:
+        if len(description) > DESCRIPTION_CHARS:
+            description = description[:DESCRIPTION_CHARS].rstrip() + "…"
+        lines.extend(["", description])
+    metadata: dict[str, Any] = {
+        "source": SOURCE_NAME,
+        "title": title,
+        "url": _string(item, "url"),
+        "updated_at": fetched_at.isoformat(timespec="minutes"),
+        "starts_at": _string(item, "starts_at"),
+        "status": status,
+        "tier": "member",
+        "authority": 4,
+    }
+    if item.get("id") is not None:
+        metadata["doc_id"] = f"occurrence-{_string(item, 'id')}"
+    return ContextChunk(collection=SOURCE_NAME, score=1.0, text="\n".join(lines), metadata=metadata)
+
+
+@dataclass(slots=True)
+class EventsService:
+    """Client for EventManager's occurrence query API."""
+
+    base_url: str
+    token: str | None = None
+    timeout_seconds: float = 3.0
+
+    @property
+    def calendar_url(self) -> str:
+        return f"{self.base_url.rstrip('/')}/calendar"
+
+    async def find(self, query: EventQuery) -> list[dict[str, Any]]:
+        """The occurrences EventManager returns for `query`, in its order.
+
+        Raises EventsRequestError if it refuses the query, EventsError if it
+        can't be reached or answers with something unusable.
+        """
+        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        url = f"{self.base_url.rstrip('/')}{OCCURRENCES_PATH}"
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+                response = await client.get(url, params=query.params(), headers=headers)
+        except httpx.HTTPError as exc:
+            raise EventsError(f"{type(exc).__name__}: {exc}") from exc
+        if response.status_code == 400:
+            raise EventsRequestError(_error_message(response))
+        if response.status_code >= 300:
+            raise EventsError(f"HTTP {response.status_code}")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise EventsError("the answer is not JSON") from exc
+        occurrences = payload.get("occurrences") if isinstance(payload, dict) else None
+        if not isinstance(occurrences, list):
+            raise EventsError("the answer has no occurrences list")
+        return [item for item in occurrences if isinstance(item, dict)]
+
+
+def _error_message(response: httpx.Response) -> str:
+    try:
+        payload = response.json()
+    except ValueError:
+        return "the request was refused"
+    error = payload.get("error") if isinstance(payload, dict) else None
+    return error.strip() if isinstance(error, str) and error.strip() else "the request was refused"
+
+
+@dataclass(slots=True)
+class EventsTool:
+    """find_events for the chat's tool loop (llm.ToolRunner), and the
+    prefetch used when the model can't call tools."""
+
+    service: EventsService
+    tz: ZoneInfo
+    prefetch_limit: int = DEFAULT_LIMIT
+
+    @property
+    def definitions(self) -> list[dict[str, Any]]:
+        return [FIND_EVENTS_TOOL]
+
+    def status_text(self, name: str) -> str:
+        return CHECKING if name == TOOL_NAME else "Looking that up…"
+
+    async def _chunks(self, query: EventQuery) -> list[ContextChunk]:
+        started = perf_counter()
+        items = await self.service.find(query)
+        logger.info(
+            "Events query %s returned=%d ms=%.1f",
+            query.describe(),
+            len(items),
+            (perf_counter() - started) * 1000.0,
+        )
+        fetched_at = datetime.now(self.tz)
+        return [occurrence_chunk(item, self.tz, fetched_at) for item in items]
+
+    async def run(self, name: str, arguments: str, first_id: int) -> ToolOutcome:
+        """Run one tool call. Never raises: problems become text the model
+        reads, so it can fix its arguments or tell the member."""
+        if name != TOOL_NAME:
+            return ToolOutcome(f"There is no tool named {name!r}; the only tool is {TOOL_NAME}.")
+        try:
+            query = parse_arguments(arguments)
+        except ToolArgumentError as exc:
+            return ToolOutcome(f"Invalid arguments: {exc}. Call {TOOL_NAME} again, fixed.")
+        note = ""
+        try:
+            chunks = await self._chunks(query)
+            if not chunks and query.query and query.direction == "upcoming":
+                # The words may not match the title; let the model pick from
+                # everything in the window instead.
+                chunks = await self._chunks(
+                    EventQuery(
+                        direction=query.direction,
+                        start=query.start,
+                        end=query.end,
+                        kind=query.kind,
+                        limit=MAX_LIMIT,
+                    )
+                )
+                if chunks:
+                    note = (
+                        f"Nothing on the calendar matched {query.query!r} by name. These "
+                        "are all the upcoming entries in that window: use the ones that "
+                        "are about it, or say none are.\n\n"
+                    )
+        except EventsRequestError as exc:
+            return ToolOutcome(f"The calendar refused the query: {exc}. Fix it and try again.")
+        except EventsError as exc:
+            logger.warning("Events query failed: %s", exc)
+            return ToolOutcome(
+                "The events calendar could not be reached, so no event times are "
+                f"available. Say so, and point the member to {self.service.calendar_url}"
+            )
+        if not chunks:
+            return ToolOutcome(
+                "No calendar entries matched. Say so; don't guess dates. The full "
+                f"calendar is at {self.service.calendar_url}"
+            )
+        sources = "\n\n".join(
+            format_source(number, chunk) for number, chunk in enumerate(chunks, start=first_id)
+        )
+        return ToolOutcome(note + sources, chunks)
+
+    async def prefetch(self) -> list[ContextChunk]:
+        """The next few occurrences, for a model that doesn't call tools.
+        Empty if EventManager can't be reached."""
+        try:
+            return await self._chunks(EventQuery(limit=self.prefetch_limit))
+        except EventsError as exc:
+            logger.warning("Prefetching events failed: %s", exc)
+            return []

@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -9,14 +10,20 @@ import pytest
 
 from chat_hacksman.llm import (
     ANSWERING_RULES,
+    MAX_TOOL_ROUNDS,
     LlmError,
+    LlmHttpError,
+    LlmResult,
     LlmService,
     StreamState,
+    ToolActivity,
+    ToolOutcome,
     build_system_prompt,
     citations,
     format_now,
     format_source,
     stream_phases,
+    tool_calls_of,
 )
 from chat_hacksman.models import AppSettings, ChatTurn, ContextChunk, SamplingTweaks
 from tests.conftest import Handler
@@ -211,11 +218,13 @@ def _sse(*events: object) -> httpx.Response:
 
 def _collect(service: LlmService, state: StreamState) -> list[str]:
     async def run() -> list[str]:
+        # Without tools, only text comes out.
         return [
             piece
             async for piece in service.chat_stream(
                 settings=AppSettings(system_prompt="p"), question="q", context=[], state=state
             )
+            if isinstance(piece, str)
         ]
 
     return asyncio.run(run())
@@ -507,3 +516,361 @@ def test_chat_stream_times_prompt_thinking_and_writing(
     assert sum(phases[name] for name in ("prompt", "thinking", "writing")) == pytest.approx(
         state.result.llm_latency_ms, abs=1.0
     )
+
+
+# --- Tool calls ---------------------------------------------------------------
+
+
+class FakeTools:
+    """A ToolRunner whose one tool returns a source per call."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, int]] = []
+        self.prefetched = 0
+
+    @property
+    def definitions(self) -> list[dict[str, Any]]:
+        return [{"type": "function", "function": {"name": "find_events", "parameters": {}}}]
+
+    def status_text(self, name: str) -> str:
+        return f"Running {name}…"
+
+    async def run(self, name: str, arguments: str, first_id: int) -> ToolOutcome:
+        self.calls.append((name, arguments, first_id))
+        chunk = _chunk(f"Dorkbot on Monday ({arguments})", title="Dorkbot")
+        return ToolOutcome(format_source(first_id, chunk), [chunk])
+
+    async def prefetch(self) -> list[ContextChunk]:
+        self.prefetched += 1
+        return [_chunk("Prefetched: open house Saturday", title="Open house")]
+
+
+def _tool_call_completion(*calls: tuple[str, object], content: object = None) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": content,
+                        "tool_calls": [
+                            {
+                                "id": f"call_{number}",
+                                "type": "function",
+                                "function": {"name": name, "arguments": arguments},
+                            }
+                            for number, (name, arguments) in enumerate(calls)
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        },
+    )
+
+
+def _bodies(seen: list[httpx.Request]) -> list[dict[str, Any]]:
+    return [json.loads(request.content) for request in seen]
+
+
+def _chat(service: LlmService, context: list[ContextChunk], tools: FakeTools) -> LlmResult:
+    return asyncio.run(
+        service.chat(
+            settings=AppSettings(system_prompt="p"),
+            question="When is Dorkbot?",
+            context=context,
+            tools=tools,
+        )
+    )
+
+
+def test_tool_calls_are_run_and_their_sources_added(mock_http: Callable[[Handler], None]) -> None:
+    seen: list[httpx.Request] = []
+    replies = iter(
+        [
+            _tool_call_completion(
+                ("find_events", '{"query": "Dorkbot"}'), ("find_events", {"direction": "past"})
+            ),
+            _completion("Monday [2], and it was on last month [3]."),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return next(replies)
+
+    mock_http(handler)
+    tools = FakeTools()
+    context = [_chunk("Dorkbot is a meetup.", title="Wiki")]
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    result = _chat(service, context, tools)
+
+    assert result.answer == "Monday [2], and it was on last month [3]."
+    assert tools.calls == [
+        ("find_events", '{"query": "Dorkbot"}', 2),
+        ("find_events", '{"direction": "past"}', 3),
+    ]
+    assert [chunk.metadata["title"] for chunk in context] == ["Wiki", "Dorkbot", "Dorkbot"]
+    first, second = _bodies(seen)
+    assert first["tools"] == tools.definitions
+    assert first["tool_choice"] == "auto"
+    # Same system prompt both times, so the server can reuse its cache.
+    assert first["messages"][0] == second["messages"][0]
+    assistant, result_1, result_2 = second["messages"][-3:]
+    assert assistant["role"] == "assistant"
+    assert assistant["content"] is None
+    assert [call["id"] for call in assistant["tool_calls"]] == ["call_0", "call_1"]
+    assert result_1["role"] == "tool"
+    assert result_1["tool_call_id"] == "call_0"
+    assert result_1["content"].startswith('<source id="2" title="Dorkbot"')
+    assert result_2["tool_call_id"] == "call_1"
+    assert set(result.phases) == {"tool_round", "tool"}
+
+
+def test_tool_rounds_are_limited(mock_http: Callable[[Handler], None]) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if json.loads(request.content)["tool_choice"] == "none":
+            return _completion("Done [1].")
+        return _tool_call_completion(("find_events", "{}"))
+
+    mock_http(handler)
+    tools = FakeTools()
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    result = _chat(service, [], tools)
+    assert result.answer == "Done [1]."
+    assert len(tools.calls) == MAX_TOOL_ROUNDS
+    assert [body["tool_choice"] for body in _bodies(seen)] == ["auto", "auto", "none"]
+
+
+def test_a_model_that_calls_tools_in_the_last_round_gives_no_answer(
+    mock_http: Callable[[Handler], None],
+) -> None:
+    mock_http(lambda request: _tool_call_completion(("find_events", "{}")))
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    with pytest.raises(LlmError, match="empty answer"):
+        _chat(service, [], FakeTools())
+
+
+def test_a_server_that_refuses_tools_gets_the_prefetch_instead(
+    mock_http: Callable[[Handler], None],
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if "tools" in json.loads(request.content):
+            return httpx.Response(400, text="tools param requires --jinja flag")
+        return _completion("Saturday [1].")
+
+    mock_http(handler)
+    tools = FakeTools()
+    context: list[ContextChunk] = []
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    result = _chat(service, context, tools)
+    assert result.answer == "Saturday [1]."
+    assert tools.prefetched == 1
+    assert [chunk.text for chunk in context] == ["Prefetched: open house Saturday"]
+    retry = _bodies(seen)[1]
+    assert "tool_choice" not in retry
+    assert "Prefetched: open house Saturday" in retry["messages"][0]["content"]
+
+
+def test_other_errors_with_tools_are_not_retried(mock_http: Callable[[Handler], None]) -> None:
+    mock_http(lambda request: httpx.Response(500, text="boom"))
+    tools = FakeTools()
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    with pytest.raises(LlmHttpError, match="500"):
+        _chat(service, [], tools)
+    assert tools.prefetched == 0
+
+
+def test_a_refusal_after_a_tool_round_is_an_error(mock_http: Callable[[Handler], None]) -> None:
+    replies = iter([_tool_call_completion(("find_events", "{}")), httpx.Response(400, text="no")])
+    mock_http(lambda request: next(replies))
+    tools = FakeTools()
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    with pytest.raises(LlmHttpError):
+        _chat(service, [], tools)
+    assert tools.prefetched == 0
+
+
+def test_without_tools_none_are_offered(mock_http: Callable[[Handler], None]) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return _tool_call_completion(("find_events", "{}"), content="Answer anyway.")
+
+    mock_http(handler)
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    result = asyncio.run(
+        service.chat(settings=AppSettings(system_prompt="p"), question="q", context=[])
+    )
+    # Tool calls nobody offered are ignored.
+    assert result.answer == "Answer anyway."
+    (body,) = _bodies(seen)
+    assert "tools" not in body
+    assert "tool_choice" not in body
+
+
+def test_tool_calls_of_cleans_up_what_servers_send() -> None:
+    assert tool_calls_of(None) == []
+    assert tool_calls_of("nope") == []
+    assert tool_calls_of(
+        [
+            {"function": {"name": " find_events ", "arguments": {"limit": 2}}},
+            {"id": "abc", "function": {"name": "find_events"}},
+            {"id": "x", "function": {"name": ""}},
+            "junk",
+        ]
+    ) == [
+        {
+            "id": "call_0",
+            "type": "function",
+            "function": {"name": "find_events", "arguments": '{"limit": 2}'},
+        },
+        {"id": "abc", "type": "function", "function": {"name": "find_events", "arguments": "{}"}},
+    ]
+
+
+def _stream_with_tools(
+    service: LlmService, state: StreamState, context: list[ContextChunk], tools: FakeTools
+) -> list[str | ToolActivity]:
+    async def run() -> list[str | ToolActivity]:
+        return [
+            piece
+            async for piece in service.chat_stream(
+                settings=AppSettings(system_prompt="p"),
+                question="When is Dorkbot?",
+                context=context,
+                state=state,
+                tools=tools,
+            )
+        ]
+
+    return asyncio.run(run())
+
+
+def _tool_call_delta(index: int, **function: str) -> dict[str, Any]:
+    call: dict[str, Any] = {"index": index, "function": function}
+    if "name" in function:
+        call["id"] = f"call_{index}"
+        call["type"] = "function"
+    return {"choices": [{"delta": {"tool_calls": [call]}}]}
+
+
+def test_streamed_tool_calls_drop_the_preamble_and_run(
+    mock_http: Callable[[Handler], None],
+) -> None:
+    seen: list[httpx.Request] = []
+    replies = iter(
+        [
+            _sse(
+                {"choices": [{"delta": {"content": "Let me check. "}}]},
+                _tool_call_delta(0, name="find_events", arguments=""),
+                _tool_call_delta(0, arguments='{"query": '),
+                _tool_call_delta(0, arguments='"Dorkbot"}'),
+                _tool_call_delta(1, name="find_events", arguments='{"direction": "past"}'),
+                {"choices": [{"delta": {}, "finish_reason": "tool_calls"}]},
+            ),
+            _sse(
+                {"choices": [{"delta": {"content": "Monday "}}]},
+                {"choices": [{"delta": {"content": "[1]."}, "finish_reason": "stop"}]},
+            ),
+        ]
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return next(replies)
+
+    mock_http(handler)
+    tools = FakeTools()
+    context: list[ContextChunk] = []
+    state = StreamState()
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    pieces = _stream_with_tools(service, state, context, tools)
+
+    assert pieces == [
+        "Let me check. ",
+        ToolActivity(name="find_events", text="Running find_events…"),
+        "Monday ",
+        "[1].",
+    ]
+    assert state.parts == ["Monday ", "[1]."]
+    assert state.result is not None
+    assert state.result.answer == "Monday [1]."
+    assert tools.calls == [
+        ("find_events", '{"query": "Dorkbot"}', 1),
+        ("find_events", '{"direction": "past"}', 2),
+    ]
+    assert len(context) == 2
+    second = _bodies(seen)[1]
+    assistant = second["messages"][-3]
+    assert assistant["content"] == "Let me check. "
+    assert [call["function"]["arguments"] for call in assistant["tool_calls"]] == [
+        '{"query": "Dorkbot"}',
+        '{"direction": "past"}',
+    ]
+    phases = state.result.phases
+    assert list(phases)[:2] == ["tool_round", "tool"]
+    assert {"prompt", "writing"} <= set(phases)
+    total = sum(phases[name] for name in ("tool_round", "tool", "prompt", "writing"))
+    assert total == pytest.approx(state.result.llm_latency_ms, abs=1.0)
+    assert state.result.first_token_ms is not None
+    assert state.result.first_token_ms >= phases["tool_round"] + phases["tool"]
+
+
+def test_streamed_refusal_of_tools_falls_back_to_prefetch(
+    mock_http: Callable[[Handler], None],
+) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if "tools" in json.loads(request.content):
+            return httpx.Response(400, text="tools not supported")
+        return _sse({"choices": [{"delta": {"content": "Saturday [1]."}}]})
+
+    mock_http(handler)
+    tools = FakeTools()
+    context: list[ContextChunk] = []
+    state = StreamState()
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    assert _stream_with_tools(service, state, context, tools) == ["Saturday [1]."]
+    assert tools.prefetched == 1
+    assert len(context) == 1
+    assert len(seen) == 2
+
+
+def test_streamed_round_limit(mock_http: Callable[[Handler], None]) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["tool_choice"] == "none":
+            return _sse({"choices": [{"delta": {"content": "Done."}}]})
+        return _sse(_tool_call_delta(0, name="find_events", arguments="{}"))
+
+    mock_http(handler)
+    tools = FakeTools()
+    state = StreamState()
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    pieces = _stream_with_tools(service, state, [], tools)
+    assert [piece for piece in pieces if isinstance(piece, str)] == ["Done."]
+    assert len(tools.calls) == MAX_TOOL_ROUNDS
+
+
+def test_streamed_tool_calls_only_then_nothing_is_an_error(
+    mock_http: Callable[[Handler], None],
+) -> None:
+    mock_http(lambda request: _sse(_tool_call_delta(0, name="find_events", arguments="{}")))
+    service = LlmService(base_url="http://llm.local/v1", default_model="m")
+    with pytest.raises(LlmError, match="empty answer"):
+        _stream_with_tools(service, StreamState(), [], FakeTools())
+
+
+def test_answering_rules_cover_event_dates_and_calendar_names() -> None:
+    assert "events calendar" in ANSWERING_RULES
+    assert "may be repeated as given" in ANSWERING_RULES

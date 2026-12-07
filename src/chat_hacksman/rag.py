@@ -21,6 +21,7 @@ from typing import Any
 import httpx
 from qdrant_client import QdrantClient
 from qdrant_client.http.models import (
+    Condition,
     DatetimeRange,
     Document,
     FieldCondition,
@@ -159,6 +160,9 @@ class RagService:
     authority_weight: float = 0.1
     reranker: Reranker | None = None
     rerank_min_score: float | None = None
+    # Points whose record_type is one of these are never used: "occurrence"
+    # when event dates come from the events tool instead.
+    excluded_record_types: tuple[str, ...] = ()
     _collection_vector_dims: dict[str, int | None] = field(default_factory=dict)
     # Collection -> _monotonic() until which it's taken to be missing.
     _missing_until: dict[str, float] = field(default_factory=dict)
@@ -265,9 +269,18 @@ class RagService:
         return embedding
 
     def base_filter(self, now: datetime | None = None) -> Filter:
-        """Allowed tiers only, nothing superseded, nothing past stale_after."""
+        """Allowed tiers only, nothing superseded, nothing past stale_after,
+        no excluded record types."""
         moment = now or datetime.now(tz=UTC)
+        must_not: list[Condition] = []
+        if self.excluded_record_types:
+            must_not.append(
+                FieldCondition(
+                    key="record_type", match=MatchAny(any=list(self.excluded_record_types))
+                )
+            )
         return Filter(
+            must_not=must_not or None,
             must=[
                 FieldCondition(key="tier", match=MatchAny(any=list(self.allowed_tiers))),
                 IsEmptyCondition(is_empty=PayloadField(key="superseded_by")),
@@ -277,7 +290,7 @@ class RagService:
                         FieldCondition(key="stale_after", range=DatetimeRange(gt=moment)),
                     ]
                 ),
-            ]
+            ],
         )
 
     def _dense_search(

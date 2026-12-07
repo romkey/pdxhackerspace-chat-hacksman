@@ -8,6 +8,7 @@ wrapped in a <source> element so the model can tell data from instructions.
 
 import asyncio
 import json
+import logging
 import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -15,11 +16,16 @@ from datetime import UTC, datetime
 from time import perf_counter
 
 # Any: chat completion responses are untyped JSON.
-from typing import Any
+from typing import Any, Protocol
 
 import httpx
 
 from chat_hacksman.models import AppSettings, ChatTurn, ContextChunk
+
+logger = logging.getLogger(__name__)
+
+# Rounds of tool calls a chat may make; the round after them must answer.
+MAX_TOOL_ROUNDS = 2
 
 ANSWERING_RULES = """\
 Rules for every answer:
@@ -40,8 +46,12 @@ detail only as reference for trained members, never as a substitute for training
 - For time-sensitive facts, say when the information was current.
 - Work out today, tomorrow, this weekend and other relative dates from the \
 Now line below, and give dates with their weekday.
+- Give event dates and times only from the events calendar, never from \
+memory or older documents. Say when an occurrence is cancelled or postponed.
 - Do not discuss individual people, incidents, credentials or admin procedures \
-(changing, disabling, pairing, deleting or reconfiguring infrastructure). For \
+(changing, disabling, pairing, deleting or reconfiguring infrastructure). \
+Names the events calendar gives (hosts, people with reservations) may be \
+repeated as given. For \
 admin how-to questions, say the infrastructure admins handle it and point to \
 the right channel.
 - Safety questions get the space's safety guidance first. For emergencies, \
@@ -58,6 +68,137 @@ _CITATION = re.compile(r"\[(\d{1,3})\]")
 
 class LlmError(RuntimeError):
     pass
+
+
+class LlmHttpError(LlmError):
+    """The LLM server answered with an HTTP error."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+@dataclass(slots=True)
+class ToolOutcome:
+    """What a tool call gives the model (`text`, the tool message) and the
+    sources it adds to the chat (`chunks`, numbered in `text` already)."""
+
+    text: str
+    chunks: list[ContextChunk] = field(default_factory=list)
+
+
+class ToolRunner(Protocol):
+    """Tools the model may call during a chat (events.EventsTool)."""
+
+    @property
+    def definitions(self) -> list[dict[str, Any]]:
+        """The `tools` of a chat completion request."""
+        ...
+
+    def status_text(self, name: str) -> str:
+        """What the UI shows while the tool `name` runs."""
+        ...
+
+    async def run(self, name: str, arguments: str, first_id: int) -> ToolOutcome:
+        """Run one call; sources in the result are numbered from first_id."""
+        ...
+
+    async def prefetch(self) -> list[ContextChunk]:
+        """Sources to answer from instead, if the server won't take tools."""
+        ...
+
+
+@dataclass(slots=True, frozen=True)
+class ToolActivity:
+    """Yielded by chat_stream when the model calls a tool: drop any text
+    streamed so far, and show `text` while it runs."""
+
+    name: str
+    text: str
+
+
+def tool_calls_of(value: Any) -> list[dict[str, Any]]:
+    """A message's tool_calls, cleaned up to send back: each with an id, a
+    function name and its arguments as a JSON string. Calls without a name
+    are dropped."""
+    if not isinstance(value, list):
+        return []
+    calls: list[dict[str, Any]] = []
+    for number, call in enumerate(value):
+        function = call.get("function") if isinstance(call, dict) else None
+        name = function.get("name") if isinstance(function, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            continue
+        arguments = function.get("arguments") if isinstance(function, dict) else None
+        if not isinstance(arguments, str):
+            arguments = json.dumps(arguments if arguments is not None else {})
+        call_id = call.get("id") if isinstance(call, dict) else None
+        calls.append(
+            {
+                "id": call_id if isinstance(call_id, str) and call_id else f"call_{number}",
+                "type": "function",
+                "function": {"name": name.strip(), "arguments": arguments},
+            }
+        )
+    return calls
+
+
+@dataclass(slots=True)
+class _RoundState:
+    """One streamed request's timings (ms from `started`), tool calls and
+    last event."""
+
+    started: float = field(default_factory=perf_counter)
+    first_output_ms: float | None = None
+    first_reasoning_ms: float | None = None
+    first_token_ms: float | None = None
+    reasoned: bool = False
+    finish_reason: Any = None
+    last: dict[str, Any] = field(default_factory=dict)
+    # Tool calls as they stream in, by their index.
+    calls: dict[int, dict[str, Any]] = field(default_factory=dict)
+
+    def collect_tool_calls(self, value: Any) -> bool:
+        """Add a delta's tool_calls pieces; whether there were any."""
+        if not isinstance(value, list) or not value:
+            return False
+        for position, piece in enumerate(value):
+            if not isinstance(piece, dict):
+                continue
+            index = piece.get("index")
+            key = index if isinstance(index, int) else position
+            call = self.calls.setdefault(key, {"id": "", "name": "", "arguments": ""})
+            if isinstance(piece.get("id"), str):
+                call["id"] = piece["id"]
+            function = piece.get("function")
+            if isinstance(function, dict):
+                if isinstance(function.get("name"), str):
+                    call["name"] += function["name"]
+                arguments = function.get("arguments")
+                if isinstance(arguments, str):
+                    call["arguments"] += arguments
+                elif isinstance(arguments, dict):
+                    call["arguments"] += json.dumps(arguments)
+        return True
+
+    def tool_calls(self) -> list[dict[str, Any]]:
+        return tool_calls_of(
+            [
+                {
+                    "id": call["id"],
+                    "function": {"name": call["name"], "arguments": call["arguments"]},
+                }
+                for _, call in sorted(self.calls.items())
+            ]
+        )
+
+
+def _since(started: float) -> float:
+    return (perf_counter() - started) * 1000.0
+
+
+def _add(phases: dict[str, float], name: str, ms: float) -> None:
+    phases[name] = phases.get(name, 0.0) + ms
 
 
 @dataclass(slots=True)
@@ -352,7 +493,7 @@ class LlmService:
                     )
                 if response.status_code >= 400:
                     msg = f"LLM request failed ({response.status_code}): {response.text}"
-                    raise LlmError(msg)
+                    raise LlmHttpError(msg, response.status_code)
                 try:
                     data = response.json()
                 except ValueError as exc:
@@ -376,24 +517,35 @@ class LlmService:
         )
         raise LlmError(msg)
 
-    def _payload(
+    def _messages(
         self,
         *,
-        model: str,
         settings: AppSettings,
         question: str,
         context: list[ContextChunk],
         history: list[ChatTurn],
-        stream: bool,
-        now: datetime | None = None,
-    ) -> dict[str, Any]:
-        tweaks = settings.tweaks
+        now: datetime | None,
+    ) -> list[dict[str, Any]]:
         system = build_system_prompt(settings.system_prompt, context, now)
-        messages: list[dict[str, str]] = [
+        return [
             {"role": "system", "content": system},
             *({"role": turn.role, "content": turn.content} for turn in history),
             {"role": "user", "content": question},
         ]
+
+    def _body(
+        self,
+        *,
+        model: str,
+        settings: AppSettings,
+        messages: list[dict[str, Any]],
+        stream: bool,
+        tools: ToolRunner | None = None,
+        final_round: bool = False,
+    ) -> dict[str, Any]:
+        """The request body. With tools, they are offered; in the final round
+        the model is told not to call them, so it has to answer."""
+        tweaks = settings.tweaks
         payload: dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -404,7 +556,51 @@ class LlmService:
         }
         if tweaks.seed is not None:
             payload["seed"] = tweaks.seed
+        if tools is not None:
+            payload["tools"] = tools.definitions
+            payload["tool_choice"] = "none" if final_round else "auto"
         return {**self.extra_body, **payload}
+
+    async def _prefetch_instead(
+        self,
+        tools: ToolRunner,
+        *,
+        settings: AppSettings,
+        question: str,
+        context: list[ContextChunk],
+        history: list[ChatTurn],
+        now: datetime | None,
+        error: LlmError,
+    ) -> list[dict[str, Any]]:
+        """The server refused a request offering tools: add the tool's
+        prefetch to the sources and rebuild the messages, to ask again
+        without tools."""
+        logger.warning(
+            "The LLM server refused a request with tools (%s); answering without them. "
+            "Set EVENTS_MODE=prefetch if it can't call tools.",
+            error,
+        )
+        context.extend(await tools.prefetch())
+        return self._messages(
+            settings=settings, question=question, context=context, history=history, now=now
+        )
+
+    async def _run_tools(
+        self,
+        tools: ToolRunner,
+        calls: list[dict[str, Any]],
+        context: list[ContextChunk],
+        messages: list[dict[str, Any]],
+        content: str,
+    ) -> None:
+        """Run the calls, add their results to `messages` and their sources
+        to `context`, numbered after the sources already there."""
+        messages.append({"role": "assistant", "content": content or None, "tool_calls": calls})
+        for call in calls:
+            function = call["function"]
+            outcome = await tools.run(function["name"], function["arguments"], len(context) + 1)
+            context.extend(outcome.chunks)
+            messages.append({"role": "tool", "tool_call_id": call["id"], "content": outcome.text})
 
     async def chat(
         self,
@@ -414,40 +610,132 @@ class LlmService:
         context: list[ContextChunk],
         history: list[ChatTurn] | None = None,
         now: datetime | None = None,
+        tools: ToolRunner | None = None,
     ) -> LlmResult:
+        """One answer. With `tools`, the model may call them (at most
+        MAX_TOOL_ROUNDS rounds); their sources are appended to `context`."""
         started = perf_counter()
         model = await self.resolve_model(settings.model)
-        payload = self._payload(
-            model=model,
-            settings=settings,
-            question=question,
-            context=context,
-            history=history or [],
-            stream=False,
-            now=now,
+        turns = history or []
+        messages = self._messages(
+            settings=settings, question=question, context=context, history=turns, now=now
         )
-        data = await self._post_json_with_retries(
-            url=self._url("chat/completions"), payload=payload
-        )
-        choices = data.get("choices")
-        first = choices[0] if isinstance(choices, list) and choices else None
-        message = first.get("message") if isinstance(first, dict) else None
-        content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(first, dict) or not isinstance(message, dict):
-            raise LlmError("LLM server returned an unexpected chat completion payload.")
-        if not isinstance(content, str) or not content.strip():
-            raise empty_answer_error(
-                first.get("finish_reason"),
-                bool(_reasoning(message)),
-                settings.tweaks.max_tokens,
+        offered = tools
+        rounds = 0
+        extra_phases: dict[str, float] = {}
+        while True:
+            # The first round's time includes resolving the model, as before tools.
+            round_started = started if rounds == 0 else perf_counter()
+            body = self._body(
+                model=model,
+                settings=settings,
+                messages=messages,
+                stream=False,
+                tools=offered,
+                final_round=rounds >= MAX_TOOL_ROUNDS,
             )
-        return _result(
-            answer=content,
-            model=model,
-            data=data,
-            finish_reason=first.get("finish_reason"),
-            started=started,
-        )
+            try:
+                data = await self._post_json_with_retries(
+                    url=self._url("chat/completions"), payload=body
+                )
+            except LlmHttpError as exc:
+                if offered is None or rounds or exc.status_code != 400:
+                    raise
+                messages = await self._prefetch_instead(
+                    offered,
+                    settings=settings,
+                    question=question,
+                    context=context,
+                    history=turns,
+                    now=now,
+                    error=exc,
+                )
+                offered = None
+                continue
+            choices = data.get("choices")
+            first = choices[0] if isinstance(choices, list) and choices else None
+            message = first.get("message") if isinstance(first, dict) else None
+            if not isinstance(first, dict) or not isinstance(message, dict):
+                raise LlmError("LLM server returned an unexpected chat completion payload.")
+            content = message.get("content")
+            calls = tool_calls_of(message.get("tool_calls"))
+            if offered is not None and calls and rounds < MAX_TOOL_ROUNDS:
+                _add(extra_phases, "tool_round", _since(round_started))
+                tools_started = perf_counter()
+                await self._run_tools(
+                    offered, calls, context, messages, content if isinstance(content, str) else ""
+                )
+                _add(extra_phases, "tool", _since(tools_started))
+                rounds += 1
+                continue
+            if not isinstance(content, str) or not content.strip():
+                raise empty_answer_error(
+                    first.get("finish_reason"),
+                    bool(_reasoning(message)),
+                    settings.tweaks.max_tokens,
+                )
+            return _result(
+                answer=content,
+                model=model,
+                data=data,
+                finish_reason=first.get("finish_reason"),
+                started=started,
+                phases=extra_phases,
+            )
+
+    async def _stream_round(
+        self, client: httpx.AsyncClient, body: dict[str, Any], state: _RoundState
+    ) -> AsyncIterator[str]:
+        """One streamed request: yields answer text, and fills `state` with
+        its timings, tool calls and last event. Raises LlmHttpError if the
+        server refuses it."""
+        async with client.stream(
+            "POST", self._url("chat/completions"), json=body, headers=_auth_headers(self.api_key)
+        ) as response:
+            if response.status_code >= 400:
+                text = (await response.aread()).decode(errors="replace")
+                raise LlmHttpError(
+                    f"LLM request failed ({response.status_code}): {text}", response.status_code
+                )
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data_text = line[5:].strip()
+                if data_text == "[DONE]":
+                    break
+                try:
+                    event = json.loads(data_text)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                state.last = {**state.last, **{k: v for k, v in event.items() if v is not None}}
+                choices = event.get("choices")
+                first = choices[0] if isinstance(choices, list) and choices else None
+                if not isinstance(first, dict):
+                    continue
+                state.finish_reason = first.get("finish_reason") or state.finish_reason
+                delta = first.get("delta")
+                now_ms = _since(state.started)
+                if _reasoning(delta):
+                    state.reasoned = True
+                    if state.first_reasoning_ms is None:
+                        state.first_reasoning_ms = now_ms
+                    if state.first_output_ms is None:
+                        state.first_output_ms = now_ms
+                if not isinstance(delta, dict):
+                    continue
+                if state.collect_tool_calls(delta.get("tool_calls")) and (
+                    state.first_output_ms is None
+                ):
+                    state.first_output_ms = now_ms
+                piece = delta.get("content")
+                if isinstance(piece, str) and piece:
+                    if state.first_token_ms is None:
+                        state.first_token_ms = now_ms
+                    if state.first_output_ms is None:
+                        state.first_output_ms = now_ms
+                    yield piece
 
     async def chat_stream(
         self,
@@ -458,7 +746,8 @@ class LlmService:
         history: list[ChatTurn] | None = None,
         state: StreamState,
         now: datetime | None = None,
-    ) -> AsyncIterator[str]:
+        tools: ToolRunner | None = None,
+    ) -> AsyncIterator[str | ToolActivity]:
         """Yields the answer as it is generated; sets state.result at the end.
 
         Server-sent events from {base_url}/chat/completions with stream=true:
@@ -466,90 +755,97 @@ class LlmService:
         with `data: [DONE]`. Raises LlmError before the first piece if the
         server fails, and at the end if no answer came (only reasoning, or
         nothing).
+
+        With `tools`, a round that ends in tool calls yields a ToolActivity:
+        any text it streamed was a preamble and is dropped from
+        state.parts. The tools run, their sources are appended to
+        `context`, and the next round streams.
         """
         started = perf_counter()
         model = await self.resolve_model(settings.model)
-        payload = self._payload(
-            model=model,
-            settings=settings,
-            question=question,
-            context=context,
-            history=history or [],
-            stream=True,
-            now=now,
+        turns = history or []
+        messages = self._messages(
+            settings=settings, question=question, context=context, history=turns, now=now
         )
-        last: dict[str, Any] = {}
-        finish_reason: Any = None
-        first_token_ms: float | None = None
-        first_output_ms: float | None = None
-        first_reasoning_ms: float | None = None
-        reasoned = False
+        offered = tools
+        rounds = 0
+        extra_phases: dict[str, float] = {}
         try:
-            async with (
-                httpx.AsyncClient(timeout=self.request_timeout_seconds) as client,
-                client.stream(
-                    "POST",
-                    self._url("chat/completions"),
-                    json=payload,
-                    headers=_auth_headers(self.api_key),
-                ) as response,
-            ):
-                if response.status_code >= 400:
-                    body = (await response.aread()).decode(errors="replace")
-                    raise LlmError(f"LLM request failed ({response.status_code}): {body}")
-                async for line in response.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    data_text = line[5:].strip()
-                    if data_text == "[DONE]":
-                        break
+            async with httpx.AsyncClient(timeout=self.request_timeout_seconds) as client:
+                while True:
+                    body = self._body(
+                        model=model,
+                        settings=settings,
+                        messages=messages,
+                        stream=True,
+                        tools=offered,
+                        final_round=rounds >= MAX_TOOL_ROUNDS,
+                    )
+                    # The first round's time includes resolving the model.
+                    current = _RoundState(started=started if rounds == 0 else perf_counter())
                     try:
-                        event = json.loads(data_text)
-                    except ValueError:
+                        async for piece in self._stream_round(client, body, current):
+                            state.parts.append(piece)
+                            yield piece
+                    except LlmHttpError as exc:
+                        if offered is None or rounds or exc.status_code != 400:
+                            raise
+                        messages = await self._prefetch_instead(
+                            offered,
+                            settings=settings,
+                            question=question,
+                            context=context,
+                            history=turns,
+                            now=now,
+                            error=exc,
+                        )
+                        offered = None
                         continue
-                    if not isinstance(event, dict):
+                    calls = current.tool_calls()
+                    if offered is not None and calls and rounds < MAX_TOOL_ROUNDS:
+                        _add(extra_phases, "tool_round", _since(current.started))
+                        preamble = "".join(state.parts)
+                        state.parts.clear()
+                        yield ToolActivity(
+                            name=calls[0]["function"]["name"],
+                            text=offered.status_text(calls[0]["function"]["name"]),
+                        )
+                        tools_started = perf_counter()
+                        await self._run_tools(offered, calls, context, messages, preamble)
+                        _add(extra_phases, "tool", _since(tools_started))
+                        rounds += 1
                         continue
-                    last = {**last, **{k: v for k, v in event.items() if v is not None}}
-                    choices = event.get("choices")
-                    first = choices[0] if isinstance(choices, list) and choices else None
-                    if not isinstance(first, dict):
-                        continue
-                    finish_reason = first.get("finish_reason") or finish_reason
-                    delta = first.get("delta")
-                    now_ms = (perf_counter() - started) * 1000.0
-                    if _reasoning(delta):
-                        reasoned = True
-                        if first_reasoning_ms is None:
-                            first_reasoning_ms = now_ms
-                        if first_output_ms is None:
-                            first_output_ms = now_ms
-                    piece = delta.get("content") if isinstance(delta, dict) else None
-                    if isinstance(piece, str) and piece:
-                        if first_token_ms is None:
-                            first_token_ms = now_ms
-                        if first_output_ms is None:
-                            first_output_ms = now_ms
-                        state.parts.append(piece)
-                        yield piece
+                    break
         except httpx.HTTPError as exc:
             raise LlmError(
                 f"LLM request failed: error_type={type(exc).__name__} error={exc}"
             ) from exc
         if not "".join(state.parts).strip():
-            raise empty_answer_error(finish_reason, reasoned, settings.tweaks.max_tokens)
+            raise empty_answer_error(
+                current.finish_reason, current.reasoned, settings.tweaks.max_tokens
+            )
+        first_token_ms = (
+            (current.started - started) * 1000.0 + current.first_token_ms
+            if current.first_token_ms is not None
+            else None
+        )
+        phases = dict(extra_phases)
+        phases.update(
+            stream_phases(
+                total_ms=_since(current.started),
+                first_output_ms=current.first_output_ms,
+                first_reasoning_ms=current.first_reasoning_ms,
+                first_token_ms=current.first_token_ms,
+            )
+        )
         state.result = _result(
             answer="".join(state.parts),
             model=model,
-            data=last,
-            finish_reason=finish_reason,
+            data=current.last,
+            finish_reason=current.finish_reason,
             started=started,
             first_token_ms=first_token_ms,
-            phases=stream_phases(
-                total_ms=(perf_counter() - started) * 1000.0,
-                first_output_ms=first_output_ms,
-                first_reasoning_ms=first_reasoning_ms,
-                first_token_ms=first_token_ms,
-            ),
+            phases=phases,
         )
 
     async def rewrite_query(

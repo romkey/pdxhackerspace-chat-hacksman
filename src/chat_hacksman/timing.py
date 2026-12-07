@@ -22,8 +22,10 @@ TTFT = "first_token"
 FINISH = "finish"
 TOTAL = "total"
 STAGE_ORDER = (REWRITE, EMBED, QDRANT, RERANK, SELECT, EVENTS, LLM, TTFT, FINISH, TOTAL)
-# Parts of llm (`llm:<phase>`), in the order they happen; see llm.stream_phases.
-LLM_PHASE_ORDER = ("prompt", "server_prompt", "thinking", "writing")
+# Parts of llm (`llm:<phase>`), in the order they happen: model rounds that
+# ended in tool calls and the tools' own time, then the final round's
+# phases (see llm.stream_phases).
+LLM_PHASE_ORDER = ("tool_round", "tool", "prompt", "server_prompt", "thinking", "writing")
 
 
 def stage_sort_key(name: str) -> tuple[int, int, str]:

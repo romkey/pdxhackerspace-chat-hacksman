@@ -301,3 +301,45 @@ def test_space_timezone_is_read() -> None:
 def test_space_timezone_must_be_a_real_zone(value: str) -> None:
     with pytest.raises(ConfigError, match="SPACE_TIMEZONE"):
         Settings.from_env({"SPACE_TIMEZONE": value})
+
+
+def test_events_are_off_by_default() -> None:
+    settings = Settings.from_env({})
+    assert not settings.events_enabled
+    assert settings.events_api_url is None
+    assert settings.events_mode == "tool"
+    assert settings.events_prefetch_limit == 5
+    assert settings.events_api_timeout_seconds == 3.0
+
+
+def test_events_settings_are_read() -> None:
+    settings = Settings.from_env(
+        {
+            "EVENTS_API_URL": "https://events.example/",
+            "EVENTS_API_TOKEN": "x",
+            "EVENTS_API_TIMEOUT_SECONDS": "1.5",
+            "EVENTS_MODE": " Prefetch ",
+            "EVENTS_PREFETCH_LIMIT": "20",
+        }
+    )
+    assert settings.events_enabled
+    assert settings.events_api_url == "https://events.example"
+    assert settings.events_api_token == "x"  # noqa: S105 - a test value
+    assert settings.events_api_timeout_seconds == 1.5
+    assert settings.events_mode == "prefetch"
+    assert settings.events_prefetch_limit == 20
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"EVENTS_API_URL": "events.example"}, "EVENTS_API_URL must be an http"),
+        ({"EVENTS_MODE": "magic"}, "EVENTS_MODE must be one of tool, prefetch"),
+        ({"EVENTS_PREFETCH_LIMIT": "0"}, "EVENTS_PREFETCH_LIMIT must be at least 1"),
+        ({"EVENTS_PREFETCH_LIMIT": "21"}, "EVENTS_PREFETCH_LIMIT must be at most 20"),
+        ({"EVENTS_API_TIMEOUT_SECONDS": "0"}, "EVENTS_API_TIMEOUT_SECONDS must be at least"),
+    ],
+)
+def test_bad_events_settings(env: dict[str, str], message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        Settings.from_env(env)
