@@ -327,6 +327,8 @@ class Prepared:
     context: list[ContextChunk]
     rewrite_latency_ms: float
     rag_latency_ms: float
+    # The space's local time when the chat arrived: one Now line per chat.
+    now: datetime
     timer: StageTimer = field(default_factory=StageTimer)
 
 
@@ -742,6 +744,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         """Steps 1-4: rewrite the question with the conversation, then
         search, rerank and pick the sources."""
         timer = StageTimer()
+        now = datetime.now(config.tz)
         turns = config.chat_history_turns
         history = request.history[-turns:] if turns > 0 else []
         with timer.stage(REWRITE):
@@ -770,6 +773,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             context=context,
             rewrite_latency_ms=rewrite_latency_ms,
             rag_latency_ms=(perf_counter() - rag_started) * 1000.0,
+            now=now,
             timer=timer,
         )
 
@@ -879,6 +883,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                     context=prepared.context,
                     history=prepared.history,
                     state=state,
+                    now=prepared.now,
                 ):
                     yield line({"type": "delta", "text": piece})
         except LlmError as exc:
@@ -912,6 +917,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                     question=request.question,
                     context=prepared.context,
                     history=prepared.history,
+                    now=prepared.now,
                 )
         except LlmError as exc:
             logger.warning("Chat failed: %s", exc)

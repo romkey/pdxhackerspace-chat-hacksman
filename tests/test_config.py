@@ -285,3 +285,19 @@ def test_rejects_removed_variables(name: str, replacement: str) -> None:
         Settings.from_env({name: "x"})
     # Empty counts as unset, as everywhere else.
     Settings.from_env({name: ""})
+
+
+def test_space_timezone_defaults_to_pacific() -> None:
+    settings = Settings.from_env({})
+    assert settings.space_timezone == "America/Los_Angeles"
+    assert settings.tz.key == "America/Los_Angeles"
+
+
+def test_space_timezone_is_read() -> None:
+    assert Settings.from_env({"SPACE_TIMEZONE": " Europe/Berlin "}).tz.key == "Europe/Berlin"
+
+
+@pytest.mark.parametrize("value", ["Mars/Olympus_Mons", "../../etc/passwd", "PST8PDT/x"])
+def test_space_timezone_must_be_a_real_zone(value: str) -> None:
+    with pytest.raises(ConfigError, match="SPACE_TIMEZONE"):
+        Settings.from_env({"SPACE_TIMEZONE": value})

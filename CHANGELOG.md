@@ -7,6 +7,19 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+### Added
+
+- `SPACE_TIMEZONE` (default `America/Los_Angeles`): the timezone the bot
+  takes "now" in.
+
+### Fixed
+
+- The model is told the local date, time, weekday and timezone
+  ("Now: Monday, December 7, 2026, 3:42 PM PST (2026-12-07T15:42-08:00)")
+  instead of the UTC date alone, which was a day ahead every evening after
+  4 PM Pacific. A new answering rule has it work out "today", "this
+  weekend" and the like from that line and give dates with their weekday.
+
 ## [0.11.2] - 2026-11-25
 
 ### Added

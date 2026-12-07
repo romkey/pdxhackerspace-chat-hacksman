@@ -2,8 +2,8 @@
 
 The system message is ANSWERING_RULES (fixed, shared by both bots), then
 the bot's own prompt (DEFAULT_SYSTEM_PROMPT or the one saved in the UI),
-then today's date and the retrieved sources, each wrapped in a <source>
-element so the model can tell data from instructions.
+then the current local time (the Now line) and the retrieved sources, each
+wrapped in a <source> element so the model can tell data from instructions.
 """
 
 import asyncio
@@ -38,6 +38,8 @@ event hosting): explain what the training is and how to get it. Give operating \
 detail only as reference for trained members, never as a substitute for training.
 - Show configs and code verbatim from the source, with its link. Do not rewrite them.
 - For time-sensitive facts, say when the information was current.
+- Work out today, tomorrow, this weekend and other relative dates from the \
+Now line below, and give dates with their weekday.
 - Do not discuss individual people, incidents, credentials or admin procedures \
 (changing, disabling, pairing, deleting or reconfiguring infrastructure). For \
 admin how-to questions, say the infrastructure admins handle it and point to \
@@ -119,13 +121,46 @@ def format_source(idx: int, chunk: ContextChunk) -> str:
     return f"<source {attr_text}>\n{body}\n</source>"
 
 
+# English names whatever the process locale (strftime's %A and %B follow it).
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+MONTHS = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+
+
+def format_now(now: datetime) -> str:
+    """The time for the Now line, written out so the model needn't work out
+    the weekday: "Monday, December 7, 2026, 3:42 PM PST
+    (2026-12-07T15:42-08:00)". `now` should be in the space's timezone."""
+    hour = now.hour % 12 or 12
+    zone = now.tzname() or ""
+    return (
+        f"{WEEKDAYS[now.weekday()]}, {MONTHS[now.month - 1]} {now.day}, {now.year}, "
+        f"{hour}:{now.minute:02d} {'AM' if now.hour < 12 else 'PM'}"
+        f"{f' {zone}' if zone else ''} ({now.isoformat(timespec='minutes')})"
+    )
+
+
 def build_system_prompt(
     bot_prompt: str, context: list[ContextChunk], now: datetime | None = None
 ) -> str:
-    today = (now or datetime.now(tz=UTC)).date().isoformat()
+    """The system message. `now` is the space's local time, computed once
+    per chat so every request for it sends the same prompt."""
+    moment = now or datetime.now(tz=UTC)
     sources = "\n\n".join(format_source(i, chunk) for i, chunk in enumerate(context, start=1))
     return (
-        f"{ANSWERING_RULES}\n\n{bot_prompt.strip()}\n\nToday is {today}.\n\n"
+        f"{ANSWERING_RULES}\n\n{bot_prompt.strip()}\n\nNow: {format_now(moment)}.\n\n"
         f"Sources:\n{sources or '(none)'}"
     )
 
@@ -350,10 +385,12 @@ class LlmService:
         context: list[ContextChunk],
         history: list[ChatTurn],
         stream: bool,
+        now: datetime | None = None,
     ) -> dict[str, Any]:
         tweaks = settings.tweaks
+        system = build_system_prompt(settings.system_prompt, context, now)
         messages: list[dict[str, str]] = [
-            {"role": "system", "content": build_system_prompt(settings.system_prompt, context)},
+            {"role": "system", "content": system},
             *({"role": turn.role, "content": turn.content} for turn in history),
             {"role": "user", "content": question},
         ]
@@ -376,6 +413,7 @@ class LlmService:
         question: str,
         context: list[ContextChunk],
         history: list[ChatTurn] | None = None,
+        now: datetime | None = None,
     ) -> LlmResult:
         started = perf_counter()
         model = await self.resolve_model(settings.model)
@@ -386,6 +424,7 @@ class LlmService:
             context=context,
             history=history or [],
             stream=False,
+            now=now,
         )
         data = await self._post_json_with_retries(
             url=self._url("chat/completions"), payload=payload
@@ -418,6 +457,7 @@ class LlmService:
         context: list[ContextChunk],
         history: list[ChatTurn] | None = None,
         state: StreamState,
+        now: datetime | None = None,
     ) -> AsyncIterator[str]:
         """Yields the answer as it is generated; sets state.result at the end.
 
@@ -436,6 +476,7 @@ class LlmService:
             context=context,
             history=history or [],
             stream=True,
+            now=now,
         )
         last: dict[str, Any] = {}
         finish_reason: Any = None
