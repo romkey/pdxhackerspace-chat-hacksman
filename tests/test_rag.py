@@ -127,6 +127,18 @@ def test_hybrid_failure_falls_back_to_dense(monkeypatch: pytest.MonkeyPatch) -> 
     assert ["prefetch" in call for call in client.calls] == [True, False]
 
 
+def test_base_filter_can_exclude_record_types() -> None:
+    moment = datetime(2026, 11, 17, tzinfo=UTC)
+    assert "must_not" not in _service().base_filter(moment).model_dump(exclude_none=True)
+    dumped = (
+        _service(excluded_record_types=("occurrence",))
+        .base_filter(moment)
+        .model_dump(exclude_none=True)
+    )
+    assert dumped["must_not"] == [{"key": "record_type", "match": {"any": ["occurrence"]}}]
+    assert len(dumped["must"]) == 3
+
+
 def test_base_filter_excludes_other_tiers_superseded_and_stale() -> None:
     moment = datetime(2026, 11, 17, tzinfo=UTC)
     dumped = _service().base_filter(moment).model_dump(exclude_none=True)

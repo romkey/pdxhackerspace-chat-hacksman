@@ -13,7 +13,7 @@ from fastapi import FastAPI
 
 from chat_hacksman import __version__
 from chat_hacksman import server as server_module
-from chat_hacksman.llm import LlmError, LlmResult, LlmService, StreamState
+from chat_hacksman.llm import LlmError, LlmResult, LlmService, StreamState, ToolRunner
 from chat_hacksman.models import AppSettings, ChatTurn, ContextChunk
 from chat_hacksman.rag import RagService
 from chat_hacksman.timing import StageTimer
@@ -56,6 +56,7 @@ def fake_llm(monkeypatch: pytest.MonkeyPatch) -> list[list[ContextChunk]]:
         context: list[ContextChunk],
         history: list[ChatTurn] | None = None,
         now: datetime | None = None,
+        tools: ToolRunner | None = None,
     ) -> LlmResult:
         calls.append(context)
         return llm_result()
@@ -327,6 +328,7 @@ def test_chat_endpoint_returns_502_when_llm_fails(
         context: list[ContextChunk],
         history: list[ChatTurn] | None = None,
         now: datetime | None = None,
+        tools: ToolRunner | None = None,
     ) -> LlmResult:
         raise LlmError("model transport failed")
 
@@ -505,6 +507,7 @@ def test_history_is_rewritten_into_the_search_query_and_sent_to_the_model(
         context: list[ContextChunk],
         history: list[ChatTurn] | None = None,
         now: datetime | None = None,
+        tools: ToolRunner | None = None,
     ) -> LlmResult:
         seen.append(history or [])
         return llm_result()

@@ -353,6 +353,9 @@ const STAGE_LABELS = {
 
 // Parts of a stage ("qdrant:hs_member", "llm:thinking"), by their part name.
 const PART_LABELS = {
+  // Model time in rounds that ended in tool calls, and the tools' own time.
+  "llm:tool_round": "tool round",
+  "llm:tool": "tool",
   "llm:prompt": "prompt",
   // Part of prompt, as the LLM server measured it: not a phase of its own.
   "llm:server_prompt": "server",
@@ -1001,7 +1004,7 @@ function renderConversation() {
         cited.has(n) && (turn.sources || [])[n - 1] ? `#${sourceId(turnIndex, n)}` : null;
       answer.append(renderMarkdown(turn.answer, { citeHref }));
     } else if (turn.pending) {
-      answer.textContent = "…";
+      answer.textContent = turn.status || "…";
     }
     item.append(question, answer);
     const sources = renderSources(turn, turnIndex);
@@ -1034,7 +1037,9 @@ function historyPayload() {
 
 // Reads the newline-delimited JSON events of a streamed /api/chat answer:
 // {"type": "delta", "text"}, then {"type": "done", ...the full response}
-// or {"type": "error", "detail"}.
+// or {"type": "error", "detail"}. {"type": "tool", "name", "text"} means the
+// model is looking something up: any text so far was a preamble to it and
+// is dropped, and the tool's text ("Checking the calendar…") shows instead.
 async function readChatStream(response, turn) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -1056,6 +1061,10 @@ async function readChatStream(response, turn) {
       const event = JSON.parse(line);
       if (event.type === "delta") {
         turn.answer += event.text;
+        renderConversation();
+      } else if (event.type === "tool") {
+        turn.answer = "";
+        turn.status = event.text || "Looking that up…";
         renderConversation();
       } else if (event.type === "error") {
         throw chatError(event.detail || "The model failed.", event);

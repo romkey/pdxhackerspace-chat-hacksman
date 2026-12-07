@@ -42,7 +42,16 @@ from chat_hacksman.auth import (
     safe_next,
 )
 from chat_hacksman.config import Settings
-from chat_hacksman.llm import LlmError, LlmResult, LlmService, StreamState, citations
+from chat_hacksman.events import EventsService, EventsTool
+from chat_hacksman.llm import (
+    LlmError,
+    LlmResult,
+    LlmService,
+    StreamState,
+    ToolActivity,
+    ToolRunner,
+    citations,
+)
 from chat_hacksman.models import (
     AppSettings,
     ChatRequest,
@@ -91,6 +100,8 @@ class Services:
     topics: TopicsService
     rag: RagService
     llm: LlmService
+    # The find_events tool, if EVENTS_API_URL is set.
+    events: EventsTool | None = None
 
 
 def build_services(settings: Settings) -> Services:
@@ -99,6 +110,19 @@ def build_services(settings: Settings) -> Services:
         enabled_rag_collections=list(settings.rag_collections),
     )
     storage = Storage(db_path=settings.db_path, default_settings=default_settings)
+    events = (
+        EventsTool(
+            service=EventsService(
+                base_url=settings.events_api_url,
+                token=settings.events_api_token,
+                timeout_seconds=settings.events_api_timeout_seconds,
+            ),
+            tz=settings.tz,
+            prefetch_limit=settings.events_prefetch_limit,
+        )
+        if settings.events_api_url
+        else None
+    )
     return Services(
         settings=settings,
         storage=storage,
@@ -123,6 +147,8 @@ def build_services(settings: Settings) -> Services:
             embedding_query_prefix=settings.embedding_query_prefix,
             reranker=build_reranker(settings),
             rerank_min_score=settings.rerank_min_score,
+            # With the events tool, dates come from EventManager, never the index.
+            excluded_record_types=("occurrence",) if events else (),
         ),
         llm=LlmService(
             base_url=settings.llm_url,
@@ -133,6 +159,7 @@ def build_services(settings: Settings) -> Services:
             retry_backoff_seconds=settings.llm_retry_backoff_seconds,
             extra_body=settings.llm_extra_body,
         ),
+        events=events,
     )
 
 
@@ -329,6 +356,8 @@ class Prepared:
     rag_latency_ms: float
     # The space's local time when the chat arrived: one Now line per chat.
     now: datetime
+    # Tools the model may call while answering.
+    tools: ToolRunner | None = None
     timer: StageTimer = field(default_factory=StageTimer)
 
 
@@ -755,12 +784,19 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         rag_started = perf_counter()
         enabled = available_collections(settings.enabled_rag_collections)
         context = await svc.rag.retrieve(search_query, enabled_collections=enabled, timer=timer)
-        # Live facts come from the events feed, not the index.
-        if _is_events_schedule_query(search_query) and not any(
-            chunk.metadata.get("source") == "event" for chunk in context
-        ):
+        tools: ToolRunner | None = None
+        if svc.events is None:
+            # Live facts come from the events feed, not the index.
+            if _is_events_schedule_query(search_query) and not any(
+                chunk.metadata.get("source") == "event" for chunk in context
+            ):
+                with timer.stage(EVENTS):
+                    context.extend(_build_fallback_events_context(svc, limit=3))
+        elif config.events_mode == "prefetch":
             with timer.stage(EVENTS):
-                context.extend(_build_fallback_events_context(svc, limit=3))
+                context.extend(await svc.events.prefetch())
+        else:
+            tools = svc.events
         logger.info(
             "Chat request history_turns=%d rewritten=%s sources=%d",
             len(history),
@@ -774,6 +810,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             rewrite_latency_ms=rewrite_latency_ms,
             rag_latency_ms=(perf_counter() - rag_started) * 1000.0,
             now=now,
+            tools=tools,
             timer=timer,
         )
 
@@ -884,8 +921,12 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                     history=prepared.history,
                     state=state,
                     now=prepared.now,
+                    tools=prepared.tools,
                 ):
-                    yield line({"type": "delta", "text": piece})
+                    if isinstance(piece, ToolActivity):
+                        yield line({"type": "tool", "name": piece.name, "text": piece.text})
+                    else:
+                        yield line({"type": "delta", "text": piece})
         except LlmError as exc:
             logger.warning("Streamed chat failed: %s", exc)
             yield line({"type": "error", **failure(prepared.timer, str(exc))})
@@ -897,7 +938,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
     async def post_chat(request: ChatRequest) -> Response:
         settings = storage.get_settings()
         prepared = await prepare(request, settings)
-        if not prepared.context:
+        if not prepared.context and prepared.tools is None:
             # Nothing to answer from: say so and give next steps, without the model.
             response = finish(request, settings, prepared, config.no_answer_message, None)
             if request.stream:
@@ -918,6 +959,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                     context=prepared.context,
                     history=prepared.history,
                     now=prepared.now,
+                    tools=prepared.tools,
                 )
         except LlmError as exc:
             logger.warning("Chat failed: %s", exc)

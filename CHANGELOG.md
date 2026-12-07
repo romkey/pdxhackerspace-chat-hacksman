@@ -9,8 +9,40 @@ described by their git tags and commit messages.
 
 ### Added
 
+- Questions about events, upcoming and past, are answered from
+  EventManager, live: "when's the next laser cutter training?", "when was
+  the last Dorkbot?", "what's on this weekend?". With `EVENTS_API_URL` (and
+  `EVENTS_API_TOKEN`) set, the model is offered a `find_events` tool
+  (subject words, upcoming or past, a date window, a kind: event,
+  training, maintenance or reservation). Each occurrence it finds is a
+  numbered source to cite, with its local time and weekday written out
+  and whether it is cancelled or postponed. At most two rounds of tool
+  calls per chat. Needs EventManager's `GET /api/v1/occurrences`
+  (`docs/plans/event-manager-events-api.md`).
+- `EVENTS_MODE=prefetch` for models that can't call tools: the next
+  `EVENTS_PREFETCH_LIMIT` events are added to every chat's sources. In the
+  default `tool` mode, an LLM server that refuses a request with tools
+  (llama-server without `--jinja`) gets the prefetch for that chat instead
+  of failing.
+- A streamed chat sends a `tool` event (`{"type": "tool", "name",
+  "text"}`) when the model looks something up; the UI shows "Checking the
+  calendar…" and drops any text streamed before it.
+- `llm:tool_round` (model time in rounds that ended in tool calls) and
+  `llm:tool` (the tools' own time) timings, part of `llm`.
 - `SPACE_TIMEZONE` (default `America/Los_Angeles`): the timezone the bot
   takes "now" in.
+
+### Changed
+
+- With the events tool configured, retrieval leaves out the index's event
+  occurrence points (`record_type: occurrence`), so an old date can't be
+  taken for a current one, and the keyword guess that added the next three
+  feed events is skipped. Without it, both work as before.
+- A question with no sources still goes to the model when it can call
+  tools, since the calendar may answer it.
+- The answering rules say to give event dates only from the events
+  calendar, and allow names the calendar returns (hosts, people with
+  reservations); EventManager decides which names those are.
 
 ### Fixed
 

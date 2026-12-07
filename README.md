@@ -26,6 +26,7 @@ events feed, the answer log and thumbs-up/down feedback are kept in SQLite.
 | `src/chat_hacksman/llm.py` | Answering rules, prompt, query rewrite, streamed chat completions |
 | `src/chat_hacksman/storage.py` | SQLite: settings, history, feedback, events, LLM server status |
 | `src/chat_hacksman/topics.py` | Fetches and caches the topics/events feed |
+| `src/chat_hacksman/events.py` | The `find_events` tool: queries EventManager for past and upcoming events |
 | `src/chat_hacksman/models.py` | Pydantic request/response models |
 | `src/chat_hacksman/static/` | The browser UI |
 | `tests/` | pytest tests |
@@ -54,17 +55,38 @@ A question goes through these steps:
    scores every candidate against the query; the best `RAG_TOP_N` (8) go
    on, preferring higher `authority` (policy and signs, then the wiki...)
    when relevance is close, and always including a relevant policy or
-   sign. Schedule questions with no event hits get upcoming events from
-   the live feed.
-5. **Answer.** With no sources, the bot says it can't answer and gives
-   next steps, without calling the model. Otherwise the fixed answering
-   rules, the bot's prompt and the sources (marked as data) go to
-   `POST {LLM_URL}/chat/completions`, and the answer streams back.
+   sign. Without `EVENTS_API_URL`, schedule questions with no event hits
+   get upcoming events from the live feed.
+5. **Answer.** The fixed answering rules, the bot's prompt, the local
+   date, time and weekday (in `SPACE_TIMEZONE`) and the sources (marked as
+   data) go to `POST {LLM_URL}/chat/completions`, and the answer streams
+   back. With `EVENTS_API_URL` set, the model is offered a `find_events`
+   tool (see [Events](#events)). With no sources and no tool, the bot says
+   it can't answer and gives next steps, without calling the model.
 6. **Check and record.** The answer counts as answered if it cites a
    source. The question, answer, retrieved document IDs, topics and
    whether it was answered are saved (never who asked), unless it's a
    temporary chat. `GET /api/reports/unanswered` is the to-do list for the
    wiki.
+
+### Events
+
+With `EVENTS_API_URL` set, dates and times of events come from
+EventManager, live, never from the index. The model can call
+`find_events(query, direction, start, end, kind, limit)`: upcoming
+(soonest first) or past (most recent first), optionally in a date window
+and of one kind (`event`, `training`, `maintenance`, `reservation`).
+Chat Hacksman asks EventManager's `GET /api/v1/occurrences` (see
+[docs/plans/event-manager-events-api.md](docs/plans/event-manager-events-api.md))
+and gives each occurrence back as a numbered source the model cites. A
+chat makes at most two rounds of tool calls; the UI shows "Checking the
+calendar…" meanwhile. Retrieval then leaves out the index's occurrence
+points (`record_type: occurrence`).
+
+If EventManager is down, the model is told so and points to its calendar
+page. If the LLM server refuses requests with tools (llama-server without
+`--jinja`), the chat is asked again without them, with the next few events
+as sources; `EVENTS_MODE=prefetch` does that for every chat.
 
 If Qdrant or the embedding server is unreachable, nothing is found and the
 bot says so; if the reranker is, the search order is used; if Qdrant can't
@@ -80,7 +102,7 @@ when one is configured; see [Login](docs/configuration.md#login)):
 | `GET`/`POST /login`, `POST /logout` | Login page (single sign-on button, local account) and logout |
 | `GET /auth/oidc/login`, `/auth/oidc/callback` | OpenID Connect single sign-on |
 | `GET /api/whoami` | Whether a login is required, and who is logged in |
-| `POST /api/chat` | Ask a question: `{"question", "history", "temporary_chat", "stream"}`; with `stream`, newline-delimited JSON `delta` events then `done` (or `error`); every answer or error carries `timings` per stage |
+| `POST /api/chat` | Ask a question: `{"question", "history", "temporary_chat", "stream"}`; with `stream`, newline-delimited JSON `delta` events then `done` (or `error`), and a `tool` event (`{"type": "tool", "name", "text"}`) when the model looks something up, after which earlier `delta` text is dropped; every answer or error carries `timings` per stage |
 | `GET`/`PUT /api/settings` | Model, system prompt, tweaks, enabled collections |
 | `GET /api/rag/collections` | Configured and enabled collections |
 | `GET /api/models` | Models the LLM server offers, and the `LLM_MODEL` default |

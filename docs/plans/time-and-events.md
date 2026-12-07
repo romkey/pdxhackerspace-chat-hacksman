@@ -1,6 +1,6 @@
 # Plan: time comprehension and events in Chat Hacksman
 
-Status: accepted; being built.
+Status: steps 1 and 2 are built; step 3 waits on the evals.
 Companion plan: [event-manager-events-api.md](event-manager-events-api.md), the
 endpoint in EventManager that this plan calls.
 
