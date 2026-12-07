@@ -7,6 +7,8 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-07
+
 ### Added
 
 - Questions about events, upcoming and past, are answered from
