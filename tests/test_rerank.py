@@ -1,12 +1,18 @@
 import asyncio
 import json
+import logging
 from collections.abc import Callable
 
 import httpx
 import pytest
 
 from chat_hacksman.config import Settings
-from chat_hacksman.rerank import Reranker, truncate_words
+from chat_hacksman.rerank import (
+    PAIR_OVERHEAD_TOKENS,
+    Reranker,
+    estimate_tokens,
+    truncate_tokens,
+)
 from chat_hacksman.server import build_reranker
 from tests.conftest import Handler
 
@@ -102,18 +108,75 @@ def test_documents_are_cut_to_fit_the_context(mock_http: MockHttp) -> None:
         return jina_response({0: 0.5})
 
     mock_http(handler)
-    reranker = Reranker(url="http://r.local", model="m", context_length=8)
-    asyncio.run(reranker.rerank("three word query", ["one two three four five six seven"]))
+    reranker = Reranker(url="http://r.local", model="m", context_length=40)
+    asyncio.run(reranker.rerank("three word query", [" ".join(["word"] * 30)]))
     body = json.loads(seen[0].content)
-    # The query gets at most a quarter of the context; the document the rest.
-    assert body["query"] == "three word"
-    assert body["documents"] == ["one two three four five six"]
+    assert body["query"] == "three word query"
+    (document,) = body["documents"]
+    assert document == " ".join(["word"] * 15)
+    pair = estimate_tokens(body["query"]) + estimate_tokens(document) + PAIR_OVERHEAD_TOKENS
+    assert pair <= 40
 
 
-def test_truncate_words() -> None:
-    assert truncate_words("a b c d", 2) == "a b"
-    assert truncate_words("short text", 10) == "short text"
-    assert truncate_words("x" * 1000, 2) == "x" * 128
+def test_a_long_query_gets_at_most_a_quarter(mock_http: MockHttp) -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return jina_response({0: 0.5})
+
+    mock_http(handler)
+    reranker = Reranker(url="http://r.local", model="m", context_length=40)
+    asyncio.run(reranker.rerank(" ".join(["q"] * 100), ["doc"]))
+    assert json.loads(seen[0].content)["query"] == "q q q q q"
+
+
+def test_a_long_chunk_fits_a_512_token_model() -> None:
+    # About 500 words of ordinary prose, which a 512-token model can't take
+    # whole: cut by words alone it would come to about 650 tokens.
+    chunk = " ".join(["members", "use", "the", "laser", "cutter"] * 100)
+    cut = truncate_tokens(chunk, 512 - PAIR_OVERHEAD_TOKENS - estimate_tokens("laser"))
+    assert len(cut.split()) * 1.3 < 512
+    assert len(cut) < len(chunk)
+
+
+def test_estimate_tokens() -> None:
+    assert estimate_tokens("") == 0
+    assert estimate_tokens("one two three four") == 6
+    # URLs and code are dense: counted by characters.
+    assert estimate_tokens("https://example.org/a/b/c/d") == 9
+
+
+def test_truncate_tokens() -> None:
+    assert truncate_tokens("a b c d", 3) == "a b"
+    assert truncate_tokens("short text", 10) == "short text"
+    assert truncate_tokens("x" * 1000, 2) == "x" * 6
+    assert truncate_tokens("a b", 0) == "a"
+    assert truncate_tokens("abcd efghij", 3) == "abcd"
+
+
+def test_a_refusal_logs_what_the_reranker_said(
+    mock_http: MockHttp, caplog: pytest.LogCaptureFixture
+) -> None:
+    mock_http(lambda request: httpx.Response(400, json={"error": "input is too large"}))
+    caplog.set_level(logging.WARNING, logger="chat_hacksman.rerank")
+    reranker = Reranker(url="http://r.local", model="m", context_length=512)
+    assert asyncio.run(reranker.rerank("q", ["a"])) is None
+    (record,) = caplog.records
+    assert "status=400" in record.getMessage()
+    assert "input is too large" in record.getMessage()
+    assert "RERANK_CONTEXT_LENGTH=512" in record.getMessage()
+
+
+def test_a_server_error_logs_no_context_hint(
+    mock_http: MockHttp, caplog: pytest.LogCaptureFixture
+) -> None:
+    mock_http(lambda request: httpx.Response(503, text=""))
+    caplog.set_level(logging.WARNING, logger="chat_hacksman.rerank")
+    assert asyncio.run(Reranker(url="http://r.local", model="m").rerank("q", ["a"])) is None
+    (record,) = caplog.records
+    assert "status=503 body=(empty)" in record.getMessage()
+    assert "RERANK_CONTEXT_LENGTH" not in record.getMessage()
 
 
 def test_build_reranker_from_settings() -> None:

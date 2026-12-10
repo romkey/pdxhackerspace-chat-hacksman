@@ -17,6 +17,7 @@ formats are supported, chosen by RERANK_API:
 """
 
 import logging
+import math
 from dataclasses import dataclass
 from typing import Literal
 
@@ -28,15 +29,38 @@ RerankApi = Literal["jina", "tei"]
 RERANK_APIS: tuple[RerankApi, ...] = ("jina", "tei")
 
 
-def truncate_words(text: str, limit: int) -> str:
-    """At most `limit` whitespace-separated words, and about 4 characters per
-    word, a cheap stand-in for the model's token limit."""
+# Subword tokenizers split English into about 1.3 tokens per word, and URLs,
+# code and numbers into far more; these keep the estimate on the high side,
+# because a pair longer than the model's context is rejected outright.
+TOKENS_PER_WORD = 1.5
+CHARS_PER_TOKEN = 3
+# The markers the model puts around a query/document pair, and some room.
+PAIR_OVERHEAD_TOKENS = 8
+# How much of the reranker's error answer goes in the log.
+ERROR_BODY_CHARS = 500
+
+
+def estimate_tokens(text: str) -> int:
+    """A generous guess at how many tokens a reranker's tokenizer makes of `text`."""
+    return max(
+        math.ceil(len(text.split()) * TOKENS_PER_WORD), math.ceil(len(text) / CHARS_PER_TOKEN)
+    )
+
+
+def truncate_tokens(text: str, limit: int) -> str:
+    """`text` cut so estimate_tokens says it fits in `limit` tokens."""
     limit = max(1, limit)
     words = text.split()
-    if len(words) > limit:
-        return " ".join(words[:limit])
-    max_chars = max(128, limit * 4)
-    return text if len(text) <= max_chars else text[:max_chars]
+    max_words = max(1, int(limit / TOKENS_PER_WORD))
+    if len(words) > max_words:
+        text = " ".join(words[:max_words])
+    max_chars = limit * CHARS_PER_TOKEN
+    if len(text) <= max_chars:
+        return text
+    cut = text[:max_chars]
+    # End on a whole word when there is one to end on.
+    space = cut.rfind(" ")
+    return cut[:space] if space > 0 else cut
 
 
 def _parse_scores(data: object, api: RerankApi, count: int) -> list[float] | None:
@@ -90,16 +114,36 @@ class Reranker:
             "top_n": len(documents),
         }
 
+    def _log_refusal(self, url: str, response: httpx.Response) -> None:
+        """Say why the reranker refused, in its own words when it gave any."""
+        body = " ".join(response.text.split())[:ERROR_BODY_CHARS] or "(empty)"
+        hint = ""
+        if response.status_code in {400, 413, 422}:
+            hint = (
+                f"; if the model's context is shorter than RERANK_CONTEXT_LENGTH="
+                f"{self.context_length}, lower it, and check RERANK_API={self.api}"
+            )
+        logger.warning(
+            "Rerank request refused url=%s model=%s status=%d body=%s%s",
+            url,
+            self.model,
+            response.status_code,
+            body,
+            hint,
+        )
+
     async def rerank(self, query: str, documents: list[str]) -> list[float] | None:
         """A relevance score for each document, in order; higher is more
         relevant. None if the reranker fails, so callers can fall back to
         vector order."""
         if not documents:
             return []
-        query_text = truncate_words(query.strip(), self.context_length // 4)
-        # Each query/document pair must fit the model's context.
-        document_limit = max(1, self.context_length - len(query_text.split()))
-        texts = [truncate_words(document, document_limit) for document in documents]
+        # Each query/document pair must fit the model's context; the query
+        # gets at most a quarter of it.
+        budget = max(2, self.context_length - PAIR_OVERHEAD_TOKENS)
+        query_text = truncate_tokens(query.strip(), budget // 4)
+        document_limit = max(1, budget - estimate_tokens(query_text))
+        texts = [truncate_tokens(document, document_limit) for document in documents]
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         url = f"{self.url.rstrip('/')}/rerank"
         try:
@@ -107,7 +151,9 @@ class Reranker:
                 response = await client.post(
                     url, json=self._payload(query_text, texts), headers=headers
                 )
-                response.raise_for_status()
+                if response.is_error:
+                    self._log_refusal(url, response)
+                    return None
                 data = response.json()
         except (httpx.HTTPError, ValueError) as exc:
             logger.warning(

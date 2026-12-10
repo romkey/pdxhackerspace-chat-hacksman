@@ -142,7 +142,7 @@ no-answer message.
 | `RERANK_API_KEY` | unset | Secret. Sent as `Authorization: Bearer ...` |
 | `RERANK_MODEL` | `BAAI/bge-reranker-v2-m3` | Model name (not sent with `tei`, which serves one model) |
 | `RERANK_MIN_SCORE` | unset | Drop chunks scored below this. The scale depends on the server and model (TEI returns 0-1; llama.cpp can return raw scores, about -11 to 4 for `bge-reranker-v2-m3`), so check a few `rerank_score` values in chat responses first |
-| `RERANK_CONTEXT_LENGTH` | `8192` | Tokens per question + chunk pair; the question gets at most a quarter, chunks are cut to fit the rest. The pipeline's chunks are 300-500 tokens, so `512` loses little and reranks much faster |
+| `RERANK_CONTEXT_LENGTH` | `8192` | Tokens per question + chunk pair; the question gets at most a quarter, chunks are cut to fit the rest. Tokens are estimated generously (1.5 per word or one per 3 characters), so a chunk can be cut a little shorter than it needs to be. The pipeline's chunks are 300-500 tokens, so `512` loses little and reranks much faster. If the log shows the reranker refusing with 400 or 413, this is probably larger than the model's context |
 | `RERANK_TIMEOUT_SECONDS` | `30` | Timeout for each rerank request |
 
 Where to get one (any of these serve the default model):
