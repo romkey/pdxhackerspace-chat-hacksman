@@ -85,6 +85,10 @@ date window and of one kind (`event`, `training`, `maintenance`,
 `reservation`). When nothing matches the subject one way, the other way is
 tried before the model is told there is nothing ("no Dorkbot is scheduled;
 the last one was...").
+Each call returns at most 20 entries each way. When EventManager says it
+had more (`more: true`), the result tells the model so and to call again
+with `start` and `end` to look further back or ahead, so it doesn't
+report the calendar as ending where the results do.
 Chat Hacksman asks EventManager's `GET /api/v1/occurrences` (see
 [docs/plans/event-manager-events-api.md](docs/plans/event-manager-events-api.md))
 and gives each occurrence back as a numbered source the model cites. A

@@ -3,10 +3,10 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from zoneinfo import ZoneInfo
 
 from chat_hacksman.llm import (
     ANSWERING_RULES,
@@ -887,3 +887,4 @@ def test_rules_cover_breadth_real_channels_and_past_events() -> None:
     assert "Use every kind that has something good" in ANSWERING_RULES
     assert "Never make up a channel name" in ANSWERING_RULES
     assert "past events as well as current and future" in ANSWERING_RULES
+    assert "look again with dates" in ANSWERING_RULES

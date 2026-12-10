@@ -33,7 +33,8 @@ an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
 - `src/chat_hacksman/storage.py`: `Storage`: SQLite schema and queries.
 - `src/chat_hacksman/topics.py`: `TopicsService`: fetch and cache the feed.
 - `src/chat_hacksman/events.py`: `EventsTool`: the `find_events` tool over EventManager's
-  query API (`EventsService`), upcoming, past or both; occurrences become numbered sources.
+  query API (`EventsService`), upcoming, past or both; occurrences become numbered sources, and the model is told
+  when EventManager had more than it returned.
 - `src/chat_hacksman/models.py`: pydantic models for the API.
 - `src/chat_hacksman/static/`: browser UI (plain HTML and JS).
   `markdown.js` renders answers safely (DOM nodes, no HTML strings); its tests

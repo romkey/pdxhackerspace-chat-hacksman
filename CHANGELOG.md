@@ -7,6 +7,16 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+### Fixed
+
+- Older events are no longer out of reach. A `find_events` call without
+  dates returns only the 20 nearest entries each way, often a few weeks,
+  and the model took that as where the calendar ends. EventManager's
+  `more` flag is now read: when it had more, the result tells the model
+  there are older (or later) entries and to call again with `start` and
+  `end`. The tool's description says the calendar goes back more than a
+  year, and the answering rules say to look again with dates.
+
 ## [0.12.1] - 2026-12-10
 
 ### Added
