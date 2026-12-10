@@ -5,10 +5,10 @@ from datetime import date, datetime
 
 # Any: EventManager's answers are JSON.
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from zoneinfo import ZoneInfo
 
 from chat_hacksman.events import (
     FIND_EVENTS_TOOL,

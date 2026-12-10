@@ -3,10 +3,10 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from zoneinfo import ZoneInfo
 
 from chat_hacksman.llm import (
     ANSWERING_RULES,

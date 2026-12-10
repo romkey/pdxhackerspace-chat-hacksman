@@ -5,11 +5,11 @@ from datetime import datetime
 
 # Any: request bodies are JSON.
 from typing import Any, cast
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
 from fastapi import FastAPI
-from zoneinfo import ZoneInfo
 
 from chat_hacksman import __version__
 from chat_hacksman import server as server_module

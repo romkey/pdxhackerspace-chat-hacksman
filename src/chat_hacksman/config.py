@@ -13,7 +13,6 @@ from pathlib import Path
 
 # Any: LLM_EXTRA_BODY is arbitrary JSON for the chat server.
 from typing import Any, Literal
-
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from chat_hacksman.rerank import RERANK_APIS, RerankApi

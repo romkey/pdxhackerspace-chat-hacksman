@@ -15,9 +15,9 @@ from time import perf_counter
 
 # Any: the tool's arguments and EventManager's answers are untyped JSON.
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
-from zoneinfo import ZoneInfo
 
 from chat_hacksman.llm import ToolOutcome, format_now, format_source
 from chat_hacksman.models import ContextChunk
