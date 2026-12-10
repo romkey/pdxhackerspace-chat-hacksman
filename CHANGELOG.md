@@ -7,6 +7,8 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-10
+
 ### Fixed
 
 - Older events are no longer out of reach. A `find_events` call without
