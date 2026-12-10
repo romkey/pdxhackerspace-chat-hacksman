@@ -16,6 +16,16 @@ described by their git tags and commit messages.
   there are older (or later) entries and to call again with `start` and
   `end`. The tool's description says the calendar goes back more than a
   year, and the answering rules say to look again with dates.
+- Reranking with a 512-token model such as `bge-reranker-base` could fail
+  with HTTP 400. Query and chunk were cut to `RERANK_CONTEXT_LENGTH` counted
+  as one token per word, but tokenizers make about 1.3 tokens of an English
+  word and more of URLs and code, so long chunks overflowed. Text is now cut
+  by a generous token estimate (1.5 tokens per word or one per 3
+  characters, whichever is more, on a word boundary), with room for the
+  pair's markers.
+- When the reranker refuses a request, the log now shows its status and
+  what it said, and for 400, 413 and 422 points at `RERANK_CONTEXT_LENGTH`
+  and `RERANK_API`.
 
 ## [0.12.1] - 2026-12-10
 
