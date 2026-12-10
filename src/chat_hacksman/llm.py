@@ -32,6 +32,16 @@ Rules for every answer:
 - Answer only from the sources below and tool results. If they don't contain \
 the answer, say so and give the next step: a Slack channel, a wiki page, a \
 contact route, or the open house.
+- The sources are of several kinds: the wiki, policies and signs, manuals, \
+the events calendar, the library catalog (books, ebooks, audiobooks) and Slack \
+discussions. Give the main answer from the most authoritative, then add what \
+the other kinds contribute: a book, ebook or audiobook on the subject, a Slack \
+discussion with practical experience, a related event. Use every kind that has \
+something good and say which kind each is. Leave out a kind whose sources are \
+weak or off the subject; never pad an answer to cover it.
+- Name a Slack channel only if it is in the list of Slack channels that exist \
+or a source names it. Never make up a channel name; when no real channel fits, \
+say "the space's Slack" instead.
 - Cite every claim with the number of its source in square brackets, like [2]. \
 Give links from the sources' url attributes. For manuals include the page; for \
 sources from Slack, say it came from a Slack discussion and give the date.
@@ -47,7 +57,9 @@ detail only as reference for trained members, never as a substitute for training
 - Work out today, tomorrow, this weekend and other relative dates from the \
 Now line below, and give dates with their weekday.
 - Give event dates and times only from the events calendar, never from \
-memory or older documents. Say when an occurrence is cancelled or postponed.
+memory or older documents. Say when an occurrence is cancelled or postponed. \
+The calendar holds past events as well as current and future ones: look there \
+for what already happened, and say plainly when an occurrence is over.
 - Do not discuss individual people, incidents, credentials or admin procedures \
 (changing, disabling, pairing, deleting or reconfiguring infrastructure). \
 Names the events calendar gives (hosts, people with reservations) may be \
@@ -103,8 +115,9 @@ class ToolRunner(Protocol):
         """Run one call; sources in the result are numbered from first_id."""
         ...
 
-    async def prefetch(self) -> list[ContextChunk]:
-        """Sources to answer from instead, if the server won't take tools."""
+    async def prefetch(self, question: str = "") -> list[ContextChunk]:
+        """Sources to answer `question` from instead, if the server won't
+        take tools."""
         ...
 
 
@@ -294,14 +307,17 @@ def format_now(now: datetime) -> str:
 
 
 def build_system_prompt(
-    bot_prompt: str, context: list[ContextChunk], now: datetime | None = None
+    bot_prompt: str, context: list[ContextChunk], now: datetime | None = None, notes: str = ""
 ) -> str:
     """The system message. `now` is the space's local time, computed once
-    per chat so every request for it sends the same prompt."""
+    per chat so every request for it sends the same prompt. `notes` is
+    facts for this chat that aren't sources (the Slack channels that
+    exist), put after the bot's prompt."""
     moment = now or datetime.now(tz=UTC)
     sources = "\n\n".join(format_source(i, chunk) for i, chunk in enumerate(context, start=1))
+    extra = f"{notes.strip()}\n\n" if notes.strip() else ""
     return (
-        f"{ANSWERING_RULES}\n\n{bot_prompt.strip()}\n\nNow: {format_now(moment)}.\n\n"
+        f"{ANSWERING_RULES}\n\n{bot_prompt.strip()}\n\n{extra}Now: {format_now(moment)}.\n\n"
         f"Sources:\n{sources or '(none)'}"
     )
 
@@ -525,8 +541,9 @@ class LlmService:
         context: list[ContextChunk],
         history: list[ChatTurn],
         now: datetime | None,
+        notes: str = "",
     ) -> list[dict[str, Any]]:
-        system = build_system_prompt(settings.system_prompt, context, now)
+        system = build_system_prompt(settings.system_prompt, context, now, notes)
         return [
             {"role": "system", "content": system},
             *({"role": turn.role, "content": turn.content} for turn in history),
@@ -571,6 +588,7 @@ class LlmService:
         history: list[ChatTurn],
         now: datetime | None,
         error: LlmError,
+        notes: str = "",
     ) -> list[dict[str, Any]]:
         """The server refused a request offering tools: add the tool's
         prefetch to the sources and rebuild the messages, to ask again
@@ -580,9 +598,14 @@ class LlmService:
             "Set EVENTS_MODE=prefetch if it can't call tools.",
             error,
         )
-        context.extend(await tools.prefetch())
+        context.extend(await tools.prefetch(question))
         return self._messages(
-            settings=settings, question=question, context=context, history=history, now=now
+            settings=settings,
+            question=question,
+            context=context,
+            history=history,
+            now=now,
+            notes=notes,
         )
 
     async def _run_tools(
@@ -611,6 +634,7 @@ class LlmService:
         history: list[ChatTurn] | None = None,
         now: datetime | None = None,
         tools: ToolRunner | None = None,
+        notes: str = "",
     ) -> LlmResult:
         """One answer. With `tools`, the model may call them (at most
         MAX_TOOL_ROUNDS rounds); their sources are appended to `context`."""
@@ -618,7 +642,12 @@ class LlmService:
         model = await self.resolve_model(settings.model)
         turns = history or []
         messages = self._messages(
-            settings=settings, question=question, context=context, history=turns, now=now
+            settings=settings,
+            question=question,
+            context=context,
+            history=turns,
+            now=now,
+            notes=notes,
         )
         offered = tools
         rounds = 0
@@ -649,6 +678,7 @@ class LlmService:
                     history=turns,
                     now=now,
                     error=exc,
+                    notes=notes,
                 )
                 offered = None
                 continue
@@ -747,6 +777,7 @@ class LlmService:
         state: StreamState,
         now: datetime | None = None,
         tools: ToolRunner | None = None,
+        notes: str = "",
     ) -> AsyncIterator[str | ToolActivity]:
         """Yields the answer as it is generated; sets state.result at the end.
 
@@ -765,7 +796,12 @@ class LlmService:
         model = await self.resolve_model(settings.model)
         turns = history or []
         messages = self._messages(
-            settings=settings, question=question, context=context, history=turns, now=now
+            settings=settings,
+            question=question,
+            context=context,
+            history=turns,
+            now=now,
+            notes=notes,
         )
         offered = tools
         rounds = 0
@@ -798,6 +834,7 @@ class LlmService:
                             history=turns,
                             now=now,
                             error=exc,
+                            notes=notes,
                         )
                         offered = None
                         continue

@@ -57,6 +57,7 @@ def fake_llm(monkeypatch: pytest.MonkeyPatch) -> list[list[ContextChunk]]:
         history: list[ChatTurn] | None = None,
         now: datetime | None = None,
         tools: ToolRunner | None = None,
+        notes: str = "",
     ) -> LlmResult:
         calls.append(context)
         return llm_result()
@@ -329,6 +330,7 @@ def test_chat_endpoint_returns_502_when_llm_fails(
         history: list[ChatTurn] | None = None,
         now: datetime | None = None,
         tools: ToolRunner | None = None,
+        notes: str = "",
     ) -> LlmResult:
         raise LlmError("model transport failed")
 
@@ -508,6 +510,7 @@ def test_history_is_rewritten_into_the_search_query_and_sent_to_the_model(
         history: list[ChatTurn] | None = None,
         now: datetime | None = None,
         tools: ToolRunner | None = None,
+        notes: str = "",
     ) -> LlmResult:
         seen.append(history or [])
         return llm_result()
@@ -697,3 +700,60 @@ def test_streamed_chat_done_event_carries_timings(
     assert done["timings"]["llm:thinking"] == 10.0
     assert list(done["timings"])[-1] == "total"
     assert done["timing_stats"]["chats"] == 1
+
+
+def _answers(monkeypatch: pytest.MonkeyPatch, answer: str) -> list[str]:
+    """The model answers `answer`, streamed or not; returns the notes it got."""
+    notes_seen: list[str] = []
+
+    async def chat(self: LlmService, *, notes: str = "", **kwargs: Any) -> LlmResult:
+        notes_seen.append(notes)  # Any: chat's other keywords.
+        return llm_result(answer)
+
+    async def chat_stream(
+        self: LlmService, *, state: StreamState, notes: str = "", **kwargs: Any
+    ) -> AsyncIterator[str]:  # Any: chat_stream's other keywords.
+        notes_seen.append(notes)
+        state.parts.append(answer)
+        yield answer
+        state.result = llm_result(answer)
+
+    monkeypatch.setattr(LlmService, "chat", chat)
+    monkeypatch.setattr(LlmService, "chat_stream", chat_stream)
+    return notes_seen
+
+
+def test_made_up_slack_channels_are_removed_from_answers(
+    make_client: MakeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slack_fact = ContextChunk(
+        collection="hs_member",
+        score=0.9,
+        text="Q: Lens?\nA: Clean it weekly.",
+        metadata={"source": "slack", "doc_id": "C1:1:0", "channel_name": "old-laser"},
+    )
+    fake_retrieve(monkeypatch, [slack_fact])
+    monkeypatch.setattr(RagService, "slack_channels", lambda self: frozenset({"laser"}))
+    answer = "Clean it weekly [1]. Ask in #laser, #old-laser or the #laser-lens-help channel."
+    notes = _answers(monkeypatch, answer)
+    fixed = "Clean it weekly [1]. Ask in #laser, #old-laser or the space's Slack."
+    with make_client() as client:
+        body = client.post("/api/chat", json={"question": "Lens?"}).json()
+        streamed = client.post("/api/chat", json={"question": "Lens?", "stream": True})
+        saved = client.get("/api/history").json()
+    assert body["answer"] == fixed
+    # The stream can't take back what it sent; the final event has the checked answer.
+    assert json.loads(streamed.text.splitlines()[-1])["answer"] == fixed
+    assert {item["answer"] for item in saved} == {fixed}
+    assert notes == ["Slack channels that exist (name no others): #laser."] * 2
+
+
+def test_answers_are_not_checked_without_a_slack_directory(
+    make_client: MakeClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_retrieve(monkeypatch)
+    notes = _answers(monkeypatch, "Ask in #anything [1].")
+    with make_client() as client:
+        body = client.post("/api/chat", json={"question": "PPE?"}).json()
+    assert body["answer"] == "Ask in #anything [1]."
+    assert notes == [""]

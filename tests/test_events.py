@@ -19,6 +19,7 @@ from chat_hacksman.events import (
     EventsService,
     EventsTool,
     ToolArgumentError,
+    is_about_the_past,
     occurrence_chunk,
     parse_arguments,
     when_text,
@@ -153,7 +154,7 @@ def test_tool_definition_matches_what_the_arguments_accept() -> None:
     assert function["name"] == "find_events"
     properties = function["parameters"]["properties"]
     assert set(properties) == {"query", "direction", "start", "end", "kind", "limit"}
-    assert properties["direction"]["enum"] == ["upcoming", "past"]
+    assert properties["direction"]["enum"] == ["upcoming", "past", "any"]
     assert properties["kind"]["enum"] == ["event", "training", "maintenance", "reservation"]
     assert properties["limit"]["maximum"] == MAX_LIMIT
 
@@ -379,22 +380,135 @@ def test_upcoming_with_no_name_match_lists_the_window_instead(mock_http: MockHtt
     outcome = run("find_events", '{"query": "glowy laser class", "start": "2026-12-01"}')
     assert seen == [
         {"direction": "upcoming", "limit": "5", "q": "glowy laser class", "start": "2026-12-01"},
+        # The same subject, already over, before giving up on the name.
+        {"direction": "past", "limit": "5", "q": "glowy laser class", "start": "2026-12-01"},
         {"direction": "upcoming", "limit": str(MAX_LIMIT), "start": "2026-12-01"},
     ]
     assert outcome.text.startswith("Nothing on the calendar matched 'glowy laser class' by name.")
     assert len(outcome.chunks) == 1
 
 
-def test_past_with_no_match_does_not_widen(mock_http: MockHttp) -> None:
-    seen: list[httpx.Request] = []
+def _record(seen: list[dict[str, str]], found: Any) -> Any:  # Any: an httpx handler.
+    """A handler that notes each query and answers with found(params)."""
 
     def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return answer()
+        params = dict(request.url.params)
+        seen.append(params)
+        return answer(*found(params))
 
-    mock_http(handler)
-    run("find_events", '{"query": "dorkbot", "direction": "past"}')
-    assert len(seen) == 1
+    return handler
+
+
+def test_nothing_upcoming_by_that_name_offers_the_past_ones(mock_http: MockHttp) -> None:
+    seen: list[dict[str, str]] = []
+    last = occurrence(id=7, title="Dorkbot", relative_text="3 weeks ago")
+    mock_http(_record(seen, lambda params: [last] if params["direction"] == "past" else []))
+    outcome = run("find_events", '{"query": "dorkbot"}')
+    assert [params["direction"] for params in seen] == ["upcoming", "past"]
+    assert outcome.text.startswith("Nothing upcoming on the calendar matched 'dorkbot'.")
+    assert "most recent past entries" in outcome.text
+    assert "(3 weeks ago)" in outcome.chunks[0].text
+
+
+def test_nothing_past_by_that_name_offers_the_upcoming_ones(mock_http: MockHttp) -> None:
+    seen: list[dict[str, str]] = []
+    mock_http(
+        _record(seen, lambda params: [occurrence()] if params["direction"] == "upcoming" else [])
+    )
+    outcome = run("find_events", '{"query": "glowforge", "direction": "past"}')
+    assert [params["direction"] for params in seen] == ["past", "upcoming"]
+    assert outcome.text.startswith("Nothing past on the calendar matched 'glowforge'.")
+    assert len(outcome.chunks) == 1
+
+
+def test_past_with_no_match_anywhere_lists_the_past_window(mock_http: MockHttp) -> None:
+    seen: list[dict[str, str]] = []
+    mock_http(_record(seen, lambda params: [] if "q" in params else [occurrence()]))
+    outcome = run("find_events", '{"query": "dorkbot", "direction": "past"}')
+    assert seen == [
+        {"direction": "past", "limit": "5", "q": "dorkbot"},
+        {"direction": "upcoming", "limit": "5", "q": "dorkbot"},
+        {"direction": "past", "limit": str(MAX_LIMIT)},
+    ]
+    assert "These are all the past entries in that window" in outcome.text
+
+
+def test_between_two_dates_the_other_direction_is_not_tried(mock_http: MockHttp) -> None:
+    seen: list[dict[str, str]] = []
+    mock_http(_record(seen, lambda params: []))
+    outcome = run("find_events", '{"query": "dorkbot", "start": "2026-11-01", "end": "2026-11-30"}')
+    assert [("q" in params, params["direction"]) for params in seen] == [
+        (True, "upcoming"),
+        (False, "upcoming"),
+    ]
+    assert "No calendar entries matched" in outcome.text
+
+
+def test_any_direction_gives_the_next_ones_then_the_most_recent(mock_http: MockHttp) -> None:
+    seen: list[dict[str, str]] = []
+    found = {
+        "upcoming": [occurrence(id=1, title="Next Dorkbot")],
+        "past": [occurrence(id=2, title="Last Dorkbot")],
+    }
+    mock_http(_record(seen, lambda params: found[params["direction"]]))
+    outcome = run("find_events", '{"query": "dorkbot", "direction": "any", "limit": 2}')
+    assert seen == [
+        {"direction": "upcoming", "limit": "2", "q": "dorkbot"},
+        {"direction": "past", "limit": "2", "q": "dorkbot"},
+    ]
+    assert [chunk.metadata["title"] for chunk in outcome.chunks] == [
+        "Next Dorkbot",
+        "Last Dorkbot",
+    ]
+    assert '<source id="2" title="Last Dorkbot"' in outcome.text
+
+
+def test_any_direction_between_two_dates_is_one_query(mock_http: MockHttp) -> None:
+    seen: list[dict[str, str]] = []
+    mock_http(_record(seen, lambda params: [occurrence()]))
+    run("find_events", '{"direction": "any", "start": "2026-01-01", "end": "2026-12-31"}')
+    assert seen == [
+        {"direction": "upcoming", "limit": "5", "start": "2026-01-01", "end": "2026-12-31"}
+    ]
+
+
+def test_any_direction_with_no_name_match_lists_both_ways(mock_http: MockHttp) -> None:
+    seen: list[dict[str, str]] = []
+    mock_http(_record(seen, lambda params: [] if "q" in params else [occurrence()]))
+    outcome = run("find_events", '{"query": "dorkbot", "direction": "any"}')
+    assert [("q" in params, params["direction"]) for params in seen] == [
+        (True, "upcoming"),
+        (True, "past"),
+        (False, "upcoming"),
+        (False, "past"),
+    ]
+    assert "all the upcoming and past entries" in outcome.text
+
+
+def test_an_occurrence_that_is_over_says_so() -> None:
+    over = occurrence(
+        starts_at="2020-01-04T14:00:00-08:00",
+        ends_at="2020-01-04T16:00:00-08:00",
+        when_text="Saturday, January 4, 2020, 2:00 PM to 4:00 PM PST",
+        relative_text=None,
+    )
+    chunk = occurrence_chunk(over, PACIFIC, FETCHED)
+    assert "When: Saturday, January 4, 2020, 2:00 PM to 4:00 PM PST (already over)" in chunk.text
+
+
+@pytest.mark.parametrize(
+    ("question", "past"),
+    [
+        ("When was the last Dorkbot?", True),
+        ("What happened at the space recently?", True),
+        ("events a month ago", True),
+        ("When is the next laser class?", False),
+        ("How do I pass the safety class?", False),
+        ("", False),
+    ],
+)
+def test_is_about_the_past(question: str, past: bool) -> None:
+    assert is_about_the_past(question) is past
 
 
 def test_tool_with_bad_arguments_asks_for_a_fix(mock_http: MockHttp) -> None:
@@ -452,6 +566,16 @@ def test_prefetch_gets_the_next_few(mock_http: MockHttp) -> None:
     chunks = asyncio.run(tool().prefetch())
     assert seen == [{"direction": "upcoming", "limit": "3"}]
     assert [chunk.metadata["doc_id"] for chunk in chunks] == ["occurrence-4211"]
+
+
+def test_prefetch_for_a_question_about_the_past_gets_the_last_few_too(
+    mock_http: MockHttp,
+) -> None:
+    seen: list[dict[str, str]] = []
+    mock_http(_record(seen, lambda params: [occurrence()]))
+    chunks = asyncio.run(tool().prefetch("When was the last open house?"))
+    assert seen == [{"direction": "upcoming", "limit": "3"}, {"direction": "past", "limit": "3"}]
+    assert len(chunks) == 2
 
 
 def test_prefetch_when_eventmanager_is_down_is_empty(mock_http: MockHttp) -> None:

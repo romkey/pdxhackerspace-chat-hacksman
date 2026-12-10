@@ -56,7 +56,7 @@ upcoming events from the topics feed as before.
 | `EVENTS_API_URL` | unset | EventManager's base URL, e.g. `https://events.example.org`; the tool queries `{EVENTS_API_URL}/api/v1/occurrences`, and points members to `{EVENTS_API_URL}/calendar` when it's down. Set, the index's occurrence points (`record_type: occurrence`) are left out of retrieval |
 | `EVENTS_API_TOKEN` | unset | Secret. Bearer token for the query API; EventManager decides from it what the bot may see |
 | `EVENTS_API_TIMEOUT_SECONDS` | `3` | Per query, at least 0.1 |
-| `EVENTS_MODE` | `tool` | `tool`: the model calls `find_events` when it needs to. `prefetch`: no tool; the next `EVENTS_PREFETCH_LIMIT` events are added to every chat's sources, for models or servers that can't call tools (only upcoming questions are answered). In `tool` mode, a server that refuses a request with tools gets the prefetch for that chat |
+| `EVENTS_MODE` | `tool` | `tool`: the model calls `find_events` when it needs to. `prefetch`: no tool; the next `EVENTS_PREFETCH_LIMIT` events are added to every chat's sources, for models or servers that can't call tools (the most recent past ones too when the question's words are about the past, such as "last" or "ago"). In `tool` mode, a server that refuses a request with tools gets the prefetch for that chat |
 | `EVENTS_PREFETCH_LIMIT` | `5` | Events prefetched, 1-20 |
 
 ## Qdrant (retrieval)
@@ -86,6 +86,7 @@ again every 5 minutes.
 | `RAG_MIN_SCORE` | `0.5` | Lowest similarity to keep, in dense-only search only (fused scores are rank-based) |
 | `RAG_ALLOWED_TIERS` | `public,member` | Points with any other `tier` are never used, whatever collection they are in. `admin` is refused |
 | `RAG_AUTHORITY_WEIGHT` | `0.1` | How much authority lifts a chunk: relevance is scaled 0-1 over the candidates and a chunk gets up to this much more for authority 5. `0` is relevance alone. A policy or sign chunk with scaled relevance of at least 0.5 is always included |
+| `RAG_DIVERSITY_MIN_RELEVANCE` | `0.5` | Breadth of sources. A kind of source (the payload's `source`: the library catalog, audiobooks, Slack...) with no chunk among the chosen ones gets one place, taken from a kind that has several, if its best chunk's scaled relevance is at least this. A kind with nothing that good gets none. At most half the chunks are replaced. `1` turns it off |
 
 ## Conversation and answers
 

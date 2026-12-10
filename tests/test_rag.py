@@ -19,10 +19,15 @@ from qdrant_client.http.models import (
 
 from chat_hacksman import rag as rag_module
 from chat_hacksman.models import ContextChunk
-from chat_hacksman.rag import RagService, select_chunks
+from chat_hacksman.rag import RagService, select_chunks, source_kind
 from chat_hacksman.rerank import Reranker
 from chat_hacksman.timing import StageTimer
 from tests.conftest import Handler
+
+
+@pytest.fixture(autouse=True)
+def slack_directory() -> None:
+    """Overrides conftest's: these tests read the real directory code."""
 
 
 def _service(**overrides: Any) -> RagService:  # Any: RagService fields have mixed types.
@@ -340,6 +345,197 @@ def test_select_chunks_edge_cases() -> None:
     same = [_chunk("x", 0.5, 7), _chunk("y", 0.5, True)]
     # Equal relevance: authority (capped at 5; a bool isn't one) decides.
     assert [chunk.text for chunk in select_chunks(same, 2, 0.1)] == ["x", "y"]
+
+
+def _from(text: str, rerank_score: float, source: str) -> ContextChunk:
+    return ContextChunk(
+        collection="hs_member",
+        score=0.0,
+        text=text,
+        rerank_score=rerank_score,
+        metadata={"source": source},
+    )
+
+
+def test_source_kind_is_the_payload_source_else_the_collection() -> None:
+    assert source_kind(_from("a", 1.0, " Slack ")) == "slack"
+    assert source_kind(_chunk("a", 1.0)) == "hs_member"
+
+
+def test_a_good_chunk_of_a_missing_kind_takes_the_last_place() -> None:
+    chunks = [
+        _from("wiki 1", 1.0, "wiki"),
+        _from("wiki 2", 0.95, "wiki"),
+        _from("wiki 3", 0.9, "wiki"),
+        _from("wiki 4", 0.85, "wiki"),
+        _from("ebook", 0.7, "library"),
+        _from("audiobook", 0.6, "audiobookshelf"),
+        _from("slack chatter", 0.2, "slack"),
+        _from("floor", 0.0, "wiki"),
+    ]
+    # Without diversity: the wiki alone.
+    assert [c.text for c in select_chunks(chunks, 4, 0.0)] == [
+        "wiki 1",
+        "wiki 2",
+        "wiki 3",
+        "wiki 4",
+    ]
+    # With it: the two good other kinds replace the last two; weak Slack stays out.
+    assert [c.text for c in select_chunks(chunks, 4, 0.0, 0.5)] == [
+        "wiki 1",
+        "wiki 2",
+        "ebook",
+        "audiobook",
+    ]
+
+
+def test_diversity_replaces_at_most_half() -> None:
+    chunks = [
+        _from("wiki 1", 1.0, "wiki"),
+        _from("wiki 2", 0.99, "wiki"),
+        _from("wiki 3", 0.98, "wiki"),
+        _from("ebook", 0.9, "library"),
+        _from("audiobook", 0.89, "audiobookshelf"),
+        _from("slack", 0.88, "slack"),
+        _from("floor", 0.0, "wiki"),
+    ]
+    assert [c.text for c in select_chunks(chunks, 3, 0.0, 0.5)] == ["wiki 1", "wiki 2", "ebook"]
+
+
+def test_diversity_keeps_a_kinds_only_chunk_and_the_policy() -> None:
+    chunks = [
+        _from("wiki", 1.0, "wiki"),
+        _from("slack", 0.95, "slack"),
+        _from("ebook", 0.9, "library"),
+        _from("floor", 0.0, "wiki"),
+    ]
+    # Each chosen chunk is its kind's only one: nothing to give up.
+    assert [c.text for c in select_chunks(chunks, 2, 0.0, 0.5)] == ["wiki", "slack"]
+    policy = ContextChunk(
+        collection="hs_member",
+        score=0.0,
+        text="policy",
+        rerank_score=0.6,
+        metadata={"source": "wiki", "authority": 5},
+    )
+    chunks = [
+        _from("wiki 1", 1.0, "wiki"),
+        _from("wiki 2", 0.95, "wiki"),
+        _from("wiki 3", 0.9, "wiki"),
+        policy,
+        _from("ebook", 0.7, "library"),
+        _from("floor", 0.0, "wiki"),
+    ]
+    # The policy chunk was forced into the last place; the one before it goes.
+    assert [c.text for c in select_chunks(chunks, 4, 0.0, 0.5)] == [
+        "wiki 1",
+        "wiki 2",
+        "policy",
+        "ebook",
+    ]
+
+
+def test_retrieve_gives_other_kinds_of_source_a_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    hits = [_hit(f"wiki {n}", 0.9 - n / 100, source="wiki") for n in range(4)]
+    hits += [_hit("ebook", 0.7, source="library"), _hit("floor", 0.0, source="wiki")]
+    service = _service(sparse_vector="", top_n=3)
+    _install(monkeypatch, service, FakeClient({"hs_member": hits}))
+    chosen = asyncio.run(service.retrieve("soldering"))
+    assert [chunk.text for chunk in chosen] == ["wiki 0", "wiki 1", "ebook"]
+    service.diversity_min_relevance = 1.0
+    chosen = asyncio.run(service.retrieve("soldering"))
+    assert [chunk.text for chunk in chosen] == ["wiki 0", "wiki 1", "wiki 2"]
+
+
+class DirectoryClient:
+    """Answers scroll with pages of Slack channel points, per collection."""
+
+    def __init__(self, pages: dict[str, list[list[object]]]) -> None:
+        self.pages = pages
+        self.calls: list[dict[str, Any]] = []
+        self.down = False
+
+    def scroll(self, **kwargs: Any) -> tuple[list[SimpleNamespace], int | None]:
+        self.calls.append(kwargs)
+        if self.down:
+            raise ConnectionError("qdrant is down")
+        pages = self.pages.get(kwargs["collection_name"])
+        if pages is None:
+            raise NotFoundError
+        if not pages:
+            return [], None
+        page = kwargs["offset"] or 0
+        points = [SimpleNamespace(payload={"channel_name": name}) for name in pages[page]]
+        return points, page + 1 if page + 1 < len(pages) else None
+
+
+def _directory(
+    monkeypatch: pytest.MonkeyPatch, client: object, clock: list[float] | None = None
+) -> None:
+    monkeypatch.setattr(RagService, "_make_qdrant_client", lambda self: client)
+    if clock is not None:
+        monkeypatch.setattr(rag_module, "_monotonic", lambda: clock[0])
+
+
+def test_slack_channels_reads_the_directory_from_every_collection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = DirectoryClient(
+        {"hs_member": [["laser", "#General"], ["woodshop", "", 7]], "hs_catalog": []}
+    )
+    _directory(monkeypatch, client)
+    assert _service().slack_channels() == frozenset({"laser", "general", "woodshop"})
+    first = client.calls[0]
+    assert first["collection_name"] == "hs_member"
+    assert first["with_payload"] == ["channel_name"]
+    conditions = {condition.key: condition.match for condition in first["scroll_filter"].must}
+    assert conditions["tier"].any == ["public", "member"]
+    assert conditions["source"].value == "slack"
+    assert conditions["kind"].value == "channel"
+    # Two pages of hs_member, one of hs_catalog.
+    assert [call["offset"] for call in client.calls] == [None, 1, None]
+
+
+def test_slack_channels_are_kept_then_read_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [0.0]
+    client = DirectoryClient({"hs_member": [["laser"]], "hs_catalog": []})
+    _directory(monkeypatch, client, clock)
+    service = _service()
+    assert service.slack_channels() == frozenset({"laser"})
+    client.pages["hs_member"] = [["laser", "cnc"]]
+    clock[0] = rag_module.SLACK_CHANNELS_TTL_SECONDS - 1
+    assert service.slack_channels() == frozenset({"laser"})
+    clock[0] = rag_module.SLACK_CHANNELS_TTL_SECONDS + 1
+    assert service.slack_channels() == frozenset({"laser", "cnc"})
+
+
+def test_no_slack_directory_means_nothing_to_check_against(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # hs_catalog doesn't exist; hs_member has no channel points.
+    _directory(monkeypatch, DirectoryClient({"hs_member": []}))
+    service = _service()
+    assert service.slack_channels() is None
+    assert service._is_missing("hs_catalog")
+
+
+def test_a_failed_read_keeps_the_last_channels_and_retries_soon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [0.0]
+    client = DirectoryClient({"hs_member": [["laser"]], "hs_catalog": []})
+    _directory(monkeypatch, client, clock)
+    service = _service()
+    assert service.slack_channels() == frozenset({"laser"})
+    client.down = True
+    clock[0] = rag_module.SLACK_CHANNELS_TTL_SECONDS + 1
+    assert service.slack_channels() == frozenset({"laser"})
+    client.down = False
+    client.pages["hs_member"] = [["cnc"]]
+    clock[0] += rag_module.SLACK_CHANNELS_RETRY_SECONDS - 1
+    assert service.slack_channels() == frozenset({"laser"})
+    clock[0] += 2
+    assert service.slack_channels() == frozenset({"cnc"})
 
 
 def test_reuses_one_qdrant_client(monkeypatch: pytest.MonkeyPatch) -> None:

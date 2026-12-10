@@ -18,7 +18,11 @@ an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
   middleware and routes; the answer
   pipeline (`prepare`: rewrite and retrieve; `finish`: check citations and log).
 - `src/chat_hacksman/rag.py`: `RagService`: embed, hybrid dense + BM25 search with RRF,
-  tier/stale/superseded filter, rerank; `select_chunks`: the authority pass.
+  tier/stale/superseded filter, rerank; `select_chunks`: the authority pass, then the
+  diversity pass (a place for each kind of source with something good);
+  `slack_channels`: the channels that exist, from the Slack ingester's directory points.
+- `src/chat_hacksman/slack_channels.py`: the channel list for the prompt, and
+  `remove_unknown`: a channel an answer names that doesn't exist becomes "the space's Slack".
 - `src/chat_hacksman/rerank.py`: `Reranker`: rerank API client (Jina/Cohere or TEI format).
 - `src/chat_hacksman/llm.py`: `ANSWERING_RULES`; `build_system_prompt` (Now line, sources
   as `<source>` data); `LlmService`: query rewrite, chat completions, streaming, the tool
@@ -29,7 +33,7 @@ an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
 - `src/chat_hacksman/storage.py`: `Storage`: SQLite schema and queries.
 - `src/chat_hacksman/topics.py`: `TopicsService`: fetch and cache the feed.
 - `src/chat_hacksman/events.py`: `EventsTool`: the `find_events` tool over EventManager's
-  query API (`EventsService`); occurrences become numbered sources.
+  query API (`EventsService`), upcoming, past or both; occurrences become numbered sources.
 - `src/chat_hacksman/models.py`: pydantic models for the API.
 - `src/chat_hacksman/static/`: browser UI (plain HTML and JS).
   `markdown.js` renders answers safely (DOM nodes, no HTML strings); its tests
@@ -51,6 +55,8 @@ an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
   The username is never stored with chats.
 - Event dates come from EventManager (the tool) when `EVENTS_API_URL` is set, never
   the index. Everything works without it.
+- A Slack channel is named only if Qdrant has it (the directory or a source's
+  `channel_name`); this is checked in code after the model answers, not left to the prompt.
 - Not done yet: member-manager login, other realtime tools (plan 11),
   entity routing filters.
 - Rules: https://github.com/romkey/python-ai-rules/blob/main/RULES.md

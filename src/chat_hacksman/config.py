@@ -64,6 +64,9 @@ DEFAULT_SYSTEM_PROMPT = (
     '- "Where is" questions: give the location and the map link from the context.\n'
     "- Library questions: answer from the catalog entries, merging ebook, audiobook "
     "and hardcopy formats of the same work into one answer.\n"
+    "- Other questions: when the library has a good book, ebook or audiobook on the "
+    "subject, or a Slack discussion adds members' experience, mention it after the "
+    "main answer.\n"
     "- When you can't answer, suggest the Slack channel or wiki page the context "
     "points to, or asking at the open house."
 )
@@ -282,6 +285,9 @@ class Settings:
     # How much authority (1-5) can lift a chunk whose relevance is close to
     # another's, on relevance scaled to 0-1 over the candidates.
     rag_authority_weight: float = 0.1
+    # Scaled relevance (0-1) the best chunk of a kind of source needs to get
+    # a place among the chosen chunks when that kind has none; 1 turns it off.
+    rag_diversity_min_relevance: float = 0.5
     # Earlier turns of the conversation sent with each question.
     chat_history_turns: int = 6
     no_answer_message: str = DEFAULT_NO_ANSWER_MESSAGE
@@ -410,6 +416,9 @@ class Settings:
             rag_allowed_tiers=tiers,
             rag_authority_weight=_float(
                 env, "RAG_AUTHORITY_WEIGHT", cls.rag_authority_weight, minimum=0.0
+            ),
+            rag_diversity_min_relevance=_float(
+                env, "RAG_DIVERSITY_MIN_RELEVANCE", cls.rag_diversity_min_relevance, minimum=0.0
             ),
             chat_history_turns=_int(env, "CHAT_HISTORY_TURNS", cls.chat_history_turns),
             no_answer_message=(env.get("NO_ANSWER_MESSAGE", "").strip() or cls.no_answer_message),

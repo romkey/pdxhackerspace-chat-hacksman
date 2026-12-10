@@ -78,6 +78,7 @@ from chat_hacksman.models import (
 )
 from chat_hacksman.rag import RagService
 from chat_hacksman.rerank import Reranker
+from chat_hacksman.slack_channels import channels_in_sources, prompt_note, remove_unknown
 from chat_hacksman.storage import Storage
 from chat_hacksman.timing import EVENTS, FINISH, LLM, REWRITE, TTFT, StageTimer
 from chat_hacksman.topics import TopicsFetchError, TopicsService
@@ -142,6 +143,7 @@ def build_services(settings: Settings) -> Services:
             sparse_model=settings.rag_sparse_model,
             allowed_tiers=settings.rag_allowed_tiers,
             authority_weight=settings.rag_authority_weight,
+            diversity_min_relevance=settings.rag_diversity_min_relevance,
             embedding_timeout_seconds=settings.embedding_timeout_seconds,
             embedding_api_key=settings.embedding_api_key,
             embedding_query_prefix=settings.embedding_query_prefix,
@@ -359,6 +361,8 @@ class Prepared:
     # Tools the model may call while answering.
     tools: ToolRunner | None = None
     timer: StageTimer = field(default_factory=StageTimer)
+    # The Slack channels that exist; None if that isn't known.
+    slack_channels: frozenset[str] | None = None
 
 
 def _doc_ids(context: list[ContextChunk]) -> list[str]:
@@ -794,9 +798,11 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                     context.extend(_build_fallback_events_context(svc, limit=3))
         elif config.events_mode == "prefetch":
             with timer.stage(EVENTS):
-                context.extend(await svc.events.prefetch())
+                context.extend(await svc.events.prefetch(search_query))
         else:
             tools = svc.events
+        # The directory is read from Qdrant; never fail a chat over it.
+        slack_channels = svc.rag.slack_channels() if enabled else None
         logger.info(
             "Chat request history_turns=%d rewritten=%s sources=%d",
             len(history),
@@ -812,6 +818,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             now=now,
             tools=tools,
             timer=timer,
+            slack_channels=slack_channels,
         )
 
     def finish(
@@ -825,6 +832,15 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         timings. The timings stop before the database writes, so a saved
         chat holds the same timings as the response."""
         timer = prepared.timer
+        if prepared.slack_channels is not None:
+            # The sources' own channels exist too, whatever the directory says.
+            known = prepared.slack_channels | channels_in_sources(prepared.context)
+            answer, unknown = remove_unknown(answer, known)
+            if unknown:
+                logger.warning(
+                    "Answer named Slack channels that don't exist; removed: %s",
+                    ", ".join(f"#{name}" for name in unknown),
+                )
         if llm_result is not None:
             if llm_result.first_token_ms is not None:
                 timer.add(TTFT, llm_result.first_token_ms)
@@ -922,6 +938,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                     state=state,
                     now=prepared.now,
                     tools=prepared.tools,
+                    notes=prompt_note(prepared.slack_channels),
                 ):
                     if isinstance(piece, ToolActivity):
                         yield line({"type": "tool", "name": piece.name, "text": piece.text})
@@ -960,6 +977,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                     history=prepared.history,
                     now=prepared.now,
                     tools=prepared.tools,
+                    notes=prompt_note(prepared.slack_channels),
                 )
         except LlmError as exc:
             logger.warning("Chat failed: %s", exc)

@@ -6,12 +6,20 @@ Each point follows the payload in the shared architecture plan: `text`,
 A question is embedded (dense) and, when a sparse vector is configured,
 also matched by keyword (sparse, BM25 inferred by Qdrant itself); the two
 result lists are fused with reciprocal rank fusion. The candidates from
-every collection are then reranked together, and an authority pass prefers
-policy, signs and the wiki over manuals and Slack when relevance is close.
+every collection are then reranked together, an authority pass prefers
+policy, signs and the wiki over manuals and Slack when relevance is close,
+and a diversity pass gives a place to each kind of source (the library
+catalog, audiobooks, Slack) that has something good but missed the top.
+
+The Slack ingester also keeps one point per channel (`source` "slack",
+`kind` "channel", `channel_name`): `slack_channels` reads that directory, so
+answers can be checked against the channels that exist.
 """
 
 import logging
 import time
+from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
@@ -30,6 +38,7 @@ from qdrant_client.http.models import (
     FusionQuery,
     IsEmptyCondition,
     MatchAny,
+    MatchValue,
     PayloadField,
     Prefetch,
 )
@@ -60,6 +69,18 @@ POLICY_AUTHORITY = 5
 POLICY_MIN_RELEVANCE = 0.5
 
 
+# Payload of the Slack ingester's channel directory: one point per channel.
+SLACK_SOURCE = "slack"
+SLACK_CHANNEL_KIND = "channel"
+SLACK_CHANNEL_NAME = "channel_name"
+# How long the channel list is kept, and how long before a failed read is retried.
+SLACK_CHANNELS_TTL_SECONDS = 600.0
+SLACK_CHANNELS_RETRY_SECONDS = 60.0
+SLACK_CHANNELS_PAGE = 256
+# More than any workspace has; stops a runaway scroll.
+MAX_SLACK_CHANNELS = 5000
+
+
 def _bearer_auth_headers(api_key: str | None) -> dict[str, str] | None:
     if not api_key:
         return None
@@ -79,8 +100,46 @@ def relevance_of(chunk: ContextChunk) -> float:
     return chunk.rerank_score if chunk.rerank_score is not None else chunk.score
 
 
+def source_kind(chunk: ContextChunk) -> str:
+    """Where a chunk is from, for the diversity pass: its payload `source`
+    ("wiki", "slack", "library", "audiobookshelf"...), else its collection."""
+    value = chunk.metadata.get("source")
+    return value.strip().lower() if isinstance(value, str) and value.strip() else chunk.collection
+
+
+def _diversify(
+    chosen: list[int],
+    kinds: list[str],
+    by_relevance: list[int],
+    good_enough: Callable[[int], bool],
+    protected: int | None,
+) -> list[int]:
+    """`chosen` with a place for each kind of source that isn't in it but
+    has a good enough chunk: that kind's most relevant chunk replaces the
+    lowest-ranked chunk of a kind that has several. At most half of
+    `chosen` is replaced, never `protected` and never a kind's only chunk."""
+    present = {kinds[i] for i in chosen}
+    newcomers: list[int] = []
+    for i in by_relevance:
+        if kinds[i] not in present and good_enough(i):
+            present.add(kinds[i])
+            newcomers.append(i)
+    result = list(chosen)
+    for newcomer in newcomers[: len(chosen) // 2]:
+        counts = Counter(kinds[i] for i in result)
+        replaceable = [i for i in result if i in chosen and i != protected and counts[kinds[i]] > 1]
+        if not replaceable:
+            break
+        result.remove(replaceable[-1])
+        result.append(newcomer)
+    return result
+
+
 def select_chunks(
-    chunks: list[ContextChunk], top_n: int, authority_weight: float
+    chunks: list[ContextChunk],
+    top_n: int,
+    authority_weight: float,
+    diversity_min_relevance: float = 1.0,
 ) -> list[ContextChunk]:
     """The top_n chunks to give the model.
 
@@ -89,6 +148,11 @@ def select_chunks(
     over a slightly more relevant Slack fact but not over a much more
     relevant one. The most relevant policy or sign chunk is always kept if
     its scaled relevance is at least POLICY_MIN_RELEVANCE.
+
+    Then diversity: a kind of source (see source_kind) with no chunk among
+    those gets one place if its best chunk's scaled relevance is at least
+    `diversity_min_relevance`; a kind with nothing that good gets none.
+    1.0 or more turns this off.
     """
     if not chunks:
         return []
@@ -112,8 +176,17 @@ def select_chunks(
         for i in sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True)
         if authority_of(chunks[i]) >= POLICY_AUTHORITY and scaled(scores[i]) >= POLICY_MIN_RELEVANCE
     ]
-    if policies and policies[0] not in chosen:
-        chosen = [*chosen[: top_n - 1], policies[0]]
+    policy = policies[0] if policies else None
+    if policy is not None and policy not in chosen:
+        chosen = [*chosen[: top_n - 1], policy]
+    if diversity_min_relevance < 1.0:
+        chosen = _diversify(
+            chosen,
+            [source_kind(chunk) for chunk in chunks],
+            sorted(range(len(chunks)), key=lambda i: scores[i], reverse=True),
+            lambda i: scaled(scores[i]) >= diversity_min_relevance,
+            policy,
+        )
     return [chunks[i] for i in chosen]
 
 
@@ -158,6 +231,9 @@ class RagService:
     sparse_model: str = "qdrant/bm25"
     allowed_tiers: tuple[str, ...] = ("public", "member")
     authority_weight: float = 0.1
+    # Scaled relevance a kind of source needs for a place among the chosen
+    # chunks when it has none (select_chunks); 1.0 turns that off.
+    diversity_min_relevance: float = 0.5
     reranker: Reranker | None = None
     rerank_min_score: float | None = None
     # Points whose record_type is one of these are never used: "occurrence"
@@ -167,6 +243,10 @@ class RagService:
     # Collection -> _monotonic() until which it's taken to be missing.
     _missing_until: dict[str, float] = field(default_factory=dict)
     _client: QdrantClient | None = None
+    # The Slack channel directory as last read (None: never, or it failed)
+    # and the _monotonic() after which it is read again.
+    _slack_channels: frozenset[str] | None = None
+    _slack_channels_until: float = 0.0
 
     @property
     def hybrid(self) -> bool:
@@ -460,9 +540,80 @@ class RagService:
             else:
                 logger.warning("Reranking failed; using search order")
         with timer.stage(SELECT):
-            chosen = select_chunks(candidates, self.top_n, self.authority_weight)
-        logger.info("Retrieval chose %d of %d candidate chunks", len(chosen), len(candidates))
+            chosen = select_chunks(
+                candidates, self.top_n, self.authority_weight, self.diversity_min_relevance
+            )
+        logger.info(
+            "Retrieval chose %d of %d candidate chunks from %s",
+            len(chosen),
+            len(candidates),
+            dict(Counter(source_kind(chunk) for chunk in chosen)),
+        )
         return chosen
+
+    def _read_slack_channels(self, client: QdrantClient, collection: str) -> set[str]:
+        """The channel names in one collection's Slack directory."""
+        directory = Filter(
+            must=[
+                FieldCondition(key="tier", match=MatchAny(any=list(self.allowed_tiers))),
+                FieldCondition(key="source", match=MatchValue(value=SLACK_SOURCE)),
+                FieldCondition(key="kind", match=MatchValue(value=SLACK_CHANNEL_KIND)),
+            ]
+        )
+        names: set[str] = set()
+        offset: Any = None
+        while len(names) < MAX_SLACK_CHANNELS:
+            points, offset = client.scroll(
+                collection_name=collection,
+                scroll_filter=directory,
+                with_payload=[SLACK_CHANNEL_NAME],
+                with_vectors=False,
+                limit=SLACK_CHANNELS_PAGE,
+                offset=offset,
+            )
+            for point in points:
+                payload = point.payload if isinstance(point.payload, dict) else {}
+                name = payload.get(SLACK_CHANNEL_NAME)
+                if isinstance(name, str) and name.strip().lstrip("#"):
+                    names.add(name.strip().lstrip("#").lower())
+            if offset is None or not points:
+                break
+        return names
+
+    def slack_channels(self) -> frozenset[str] | None:
+        """The Slack channels that exist (lower case, no "#"), from the
+        Slack ingester's channel directory in Qdrant; kept for
+        SLACK_CHANNELS_TTL_SECONDS. None if the directory can't be read or
+        has no channels, so nothing can be checked against it."""
+        if _monotonic() < self._slack_channels_until:
+            return self._slack_channels
+        client = self._get_qdrant_client()
+        names: set[str] = set()
+        failed = False
+        for collection in self.collections:
+            if self._is_missing(collection):
+                continue
+            try:
+                names |= self._read_slack_channels(client, collection)
+            except Exception as exc:
+                if _is_not_found(exc):
+                    self._mark_missing(collection)
+                    continue
+                failed = True
+                logger.warning(
+                    "Reading Slack channels failed collection=%s error_type=%s error=%s",
+                    collection,
+                    type(exc).__name__,
+                    exc,
+                )
+        if failed:
+            # Keep what was read before, if anything, and try again soon.
+            self._slack_channels_until = _monotonic() + SLACK_CHANNELS_RETRY_SECONDS
+            return self._slack_channels
+        self._slack_channels = frozenset(names) or None
+        self._slack_channels_until = _monotonic() + SLACK_CHANNELS_TTL_SECONDS
+        logger.info("Slack channel directory has %d channels", len(names))
+        return self._slack_channels
 
     def _query_collection(
         self,
