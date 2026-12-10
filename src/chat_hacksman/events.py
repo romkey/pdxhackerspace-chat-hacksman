@@ -8,7 +8,8 @@ becomes a numbered source, so the model cites it like any other.
 
 import json
 import logging
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from time import perf_counter
 
@@ -25,7 +26,28 @@ logger = logging.getLogger(__name__)
 
 TOOL_NAME = "find_events"
 OCCURRENCES_PATH = "/api/v1/occurrences"
-DIRECTIONS = ("upcoming", "past")
+UPCOMING, PAST, ANY = "upcoming", "past", "any"
+# "any" is ours, not EventManager's: it is asked both ways and the answers joined.
+DIRECTIONS = (UPCOMING, PAST, ANY)
+# Words in a question that mean it is about events that already happened,
+# for the prefetch (a model that calls the tool chooses the direction itself).
+PAST_WORDS = frozenset(
+    {
+        "ago",
+        "happened",
+        "history",
+        "last",
+        "past",
+        "previous",
+        "previously",
+        "recent",
+        "recently",
+        "yesterday",
+    }
+)
+_WORD = re.compile(r"[a-z']+")
+# How a tool note names the entries of each direction.
+WINDOW_WORDS = {UPCOMING: "upcoming", PAST: "past", ANY: "upcoming and past"}
 KINDS = ("event", "training", "maintenance", "reservation")
 MAX_LIMIT = 20
 DEFAULT_LIMIT = 5
@@ -42,10 +64,11 @@ FIND_EVENTS_TOOL: dict[str, Any] = {
         "name": TOOL_NAME,
         "description": (
             "Look up the space's calendar: events, classes, training sessions, "
-            "maintenance windows and equipment reservations, upcoming or past. "
-            "Use it for any question about when something happens or happened, "
-            "or what is on at a given time. Each occurrence comes back as a "
-            "numbered source to cite."
+            "maintenance windows and equipment reservations. It holds past "
+            "occurrences as well as current and future ones. Use it for any "
+            "question about when something happens or happened, what is or was "
+            "on at a given time, or whether the space has ever held something. "
+            "Each occurrence comes back as a numbered source to cite."
         ),
         "parameters": {
             "type": "object",
@@ -63,14 +86,19 @@ FIND_EVENTS_TOOL: dict[str, Any] = {
                     "enum": list(DIRECTIONS),
                     "description": (
                         "upcoming: from now on, soonest first (the default). "
-                        "past: before now, most recent first."
+                        "past: already over, most recent first; use it for 'when "
+                        "was the last', 'what happened' and other questions about "
+                        "what is over. any: both, the next ones and then the most "
+                        "recent past ones; use it when the question doesn't say "
+                        "which, such as 'do we ever have' or 'tell me about'."
                     ),
                 },
                 "start": {
                     "type": "string",
                     "description": (
                         "First local date to include, YYYY-MM-DD. Use with end for "
-                        "a particular day, weekend, week or month."
+                        "a particular day, weekend, week, month or year, in the "
+                        "past or the future."
                     ),
                 },
                 "end": {
@@ -110,11 +138,16 @@ class ToolArgumentError(ValueError):
 @dataclass(frozen=True, slots=True)
 class EventQuery:
     query: str | None = None
-    direction: str = "upcoming"
+    direction: str = UPCOMING
     start: date | None = None
     end: date | None = None
     kind: str | None = None
     limit: int = DEFAULT_LIMIT
+
+    @property
+    def bounded(self) -> bool:
+        """Between two dates, so EventManager uses the direction only to order."""
+        return self.start is not None and self.end is not None
 
     def params(self) -> dict[str, str]:
         out = {"direction": self.direction, "limit": str(self.limit)}
@@ -131,6 +164,11 @@ class EventQuery:
     def describe(self) -> str:
         """For the log: what was asked, never more."""
         return " ".join(f"{key}={value!r}" for key, value in self.params().items())
+
+
+def is_about_the_past(question: str) -> bool:
+    """Whether a question's words say it is about events already over."""
+    return not PAST_WORDS.isdisjoint(_WORD.findall(question.lower()))
 
 
 def _text_argument(arguments: dict[str, Any], name: str) -> str | None:
@@ -191,7 +229,7 @@ def parse_arguments(raw: str | dict[str, Any] | None) -> EventQuery:
     subject = _text_argument(arguments, "query")
     query = EventQuery(
         query=subject[:MAX_QUERY_CHARS].strip() if subject else None,
-        direction=_choice_argument(arguments, "direction", DIRECTIONS) or "upcoming",
+        direction=_choice_argument(arguments, "direction", DIRECTIONS) or UPCOMING,
         start=_date_argument(arguments, "start"),
         end=_date_argument(arguments, "end"),
         kind=_choice_argument(arguments, "kind", KINDS),
@@ -251,6 +289,10 @@ def occurrence_chunk(item: dict[str, Any], tz: ZoneInfo, fetched_at: datetime) -
     lines = [title]
     when = when_text(item, tz)
     relative = _string(item, "relative_text")
+    if not relative:
+        ended = _local_time(_string(item, "ends_at") or _string(item, "starts_at"), tz)
+        if ended is not None and ended < fetched_at:
+            relative = "already over"
     lines.append(f"When: {when}{f' ({relative})' if relative else ''}")
     status = _string(item, "status") or "scheduled"
     status_text = _string(item, "status_text")
@@ -359,7 +401,8 @@ class EventsTool:
     def status_text(self, name: str) -> str:
         return CHECKING if name == TOOL_NAME else "Looking that up…"
 
-    async def _chunks(self, query: EventQuery) -> list[ContextChunk]:
+    async def _ask(self, query: EventQuery) -> list[ContextChunk]:
+        """One request to EventManager; query.direction is upcoming or past."""
         started = perf_counter()
         items = await self.service.find(query)
         logger.info(
@@ -370,6 +413,43 @@ class EventsTool:
         )
         fetched_at = datetime.now(self.tz)
         return [occurrence_chunk(item, self.tz, fetched_at) for item in items]
+
+    async def _chunks(self, query: EventQuery) -> list[ContextChunk]:
+        """The occurrences for `query`. Direction any: the upcoming ones,
+        soonest first, then the past ones, most recent first, up to the
+        limit of each."""
+        if query.direction != ANY:
+            return await self._ask(query)
+        if query.bounded:
+            # Between two dates the direction only sets the order.
+            return await self._ask(replace(query, direction=UPCOMING))
+        upcoming = await self._ask(replace(query, direction=UPCOMING))
+        return upcoming + await self._ask(replace(query, direction=PAST))
+
+    async def _widened(self, query: EventQuery) -> tuple[list[ContextChunk], str]:
+        """What to offer when nothing matched query.query: the same subject
+        in the other direction, else everything in the window for the model
+        to pick from. With the note that says which."""
+        subject = query.query
+        if not query.bounded and query.direction != ANY:
+            other = PAST if query.direction == UPCOMING else UPCOMING
+            chunks = await self._ask(replace(query, direction=other))
+            if chunks:
+                found, missing = (
+                    ("most recent past", "upcoming") if other == PAST else ("upcoming", "past")
+                )
+                return chunks, (
+                    f"Nothing {missing} on the calendar matched {subject!r}. These are "
+                    f"the {found} entries that do: say there is nothing {missing}, then "
+                    "give these if they help.\n\n"
+                )
+        # The words may not match the title; let the model pick instead.
+        chunks = await self._chunks(replace(query, query=None, limit=MAX_LIMIT))
+        return chunks, (
+            f"Nothing on the calendar matched {subject!r} by name. These are all the "
+            f"{WINDOW_WORDS[query.direction]} entries in that window: use the ones "
+            "that are about it, or say none are.\n\n"
+        )
 
     async def run(self, name: str, arguments: str, first_id: int) -> ToolOutcome:
         """Run one tool call. Never raises: problems become text the model
@@ -383,24 +463,8 @@ class EventsTool:
         note = ""
         try:
             chunks = await self._chunks(query)
-            if not chunks and query.query and query.direction == "upcoming":
-                # The words may not match the title; let the model pick from
-                # everything in the window instead.
-                chunks = await self._chunks(
-                    EventQuery(
-                        direction=query.direction,
-                        start=query.start,
-                        end=query.end,
-                        kind=query.kind,
-                        limit=MAX_LIMIT,
-                    )
-                )
-                if chunks:
-                    note = (
-                        f"Nothing on the calendar matched {query.query!r} by name. These "
-                        "are all the upcoming entries in that window: use the ones that "
-                        "are about it, or say none are.\n\n"
-                    )
+            if not chunks and query.query:
+                chunks, note = await self._widened(query)
         except EventsRequestError as exc:
             return ToolOutcome(f"The calendar refused the query: {exc}. Fix it and try again.")
         except EventsError as exc:
@@ -419,11 +483,13 @@ class EventsTool:
         )
         return ToolOutcome(note + sources, chunks)
 
-    async def prefetch(self) -> list[ContextChunk]:
-        """The next few occurrences, for a model that doesn't call tools.
+    async def prefetch(self, question: str = "") -> list[ContextChunk]:
+        """The next few occurrences, for a model that doesn't call tools;
+        the most recent past ones too if `question` is about the past.
         Empty if EventManager can't be reached."""
+        direction = ANY if is_about_the_past(question) else UPCOMING
         try:
-            return await self._chunks(EventQuery(limit=self.prefetch_limit))
+            return await self._chunks(EventQuery(direction=direction, limit=self.prefetch_limit))
         except EventsError as exc:
             logger.warning("Prefetching events failed: %s", exc)
             return []

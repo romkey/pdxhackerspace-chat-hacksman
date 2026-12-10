@@ -540,7 +540,7 @@ class FakeTools:
         chunk = _chunk(f"Dorkbot on Monday ({arguments})", title="Dorkbot")
         return ToolOutcome(format_source(first_id, chunk), [chunk])
 
-    async def prefetch(self) -> list[ContextChunk]:
+    async def prefetch(self, question: str = "") -> list[ContextChunk]:
         self.prefetched += 1
         return [_chunk("Prefetched: open house Saturday", title="Open house")]
 
@@ -874,3 +874,16 @@ def test_streamed_tool_calls_only_then_nothing_is_an_error(
 def test_answering_rules_cover_event_dates_and_calendar_names() -> None:
     assert "events calendar" in ANSWERING_RULES
     assert "may be repeated as given" in ANSWERING_RULES
+
+
+def test_system_prompt_puts_notes_between_the_bot_prompt_and_now() -> None:
+    prompt = build_system_prompt("Member bot.", [], NOW, "Slack channels that exist: #laser.")
+    assert prompt.index("Member bot.") < prompt.index("Slack channels that exist: #laser.")
+    assert "#laser.\n\nNow: Tuesday" in prompt
+    assert "\n\n\n" not in build_system_prompt("Member bot.", [], NOW, "  ")
+
+
+def test_rules_cover_breadth_real_channels_and_past_events() -> None:
+    assert "Use every kind that has something good" in ANSWERING_RULES
+    assert "Never make up a channel name" in ANSWERING_RULES
+    assert "past events as well as current and future" in ANSWERING_RULES

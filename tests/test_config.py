@@ -31,6 +31,7 @@ def test_reads_retrieval_settings() -> None:
         "RAG_SPARSE_MODEL": "Qdrant/bm25",
         "RAG_ALLOWED_TIERS": "member",
         "RAG_AUTHORITY_WEIGHT": "0.2",
+        "RAG_DIVERSITY_MIN_RELEVANCE": "0.7",
         "CHAT_HISTORY_TURNS": "0",
         "NO_ANSWER_MESSAGE": "Ask in #general.",
     }
@@ -40,6 +41,7 @@ def test_reads_retrieval_settings() -> None:
     assert settings.rag_sparse_model == "Qdrant/bm25"
     assert settings.rag_allowed_tiers == ("member",)
     assert settings.rag_authority_weight == 0.2
+    assert settings.rag_diversity_min_relevance == 0.7
     assert settings.chat_history_turns == 0
     assert settings.no_answer_message == "Ask in #general."
     defaults = Settings.from_env({})

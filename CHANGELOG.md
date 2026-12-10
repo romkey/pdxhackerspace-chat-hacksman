@@ -7,6 +7,40 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+### Added
+
+- Broader answers. After the authority pass, each kind of source with
+  nothing among the chosen chunks (the library catalog, audiobooks,
+  Slack...) gets one place if its best chunk is good enough:
+  `RAG_DIVERSITY_MIN_RELEVANCE` (default `0.5`, relevance scaled 0-1 over
+  the candidates; `1` turns it off). A kind with nothing that good gets
+  none, at most half the chunks are replaced, and a kind's only chunk and
+  the policy chunk are never given up. The answering rules now tell the
+  model to use every kind that has something good and to leave out the
+  rest.
+- Slack channels are checked. The channels that exist are read from the
+  Slack ingester's directory in Qdrant (`source: slack`, `kind: channel`;
+  kept for ten minutes) and given to the model. A channel an answer names
+  that is neither there nor the channel of one of its sources is replaced
+  by "the space's Slack", in the answer shown, the stream's final event
+  and the saved chat; the names removed are logged. Nothing is checked if
+  the directory can't be read or is empty.
+- `find_events` takes `direction: any`: the next occurrences and then the
+  most recent past ones.
+
+### Changed
+
+- Past events are found more often. When nothing upcoming matches the
+  subject, `find_events` gives the most recent past occurrences that do
+  (and the other way round) before listing everything in the window; the
+  tool's description and the answering rules say the calendar holds past
+  events. An occurrence that is over says so. In `EVENTS_MODE=prefetch`,
+  a question about the past ("last", "ago", "recently"...) gets the last
+  few events as well as the next few.
+- The default system prompt mentions library books and Slack discussions
+  for questions that aren't about the library. A prompt saved in the UI
+  is not changed.
+
 ## [0.12.0] - 2026-12-07
 
 ### Added

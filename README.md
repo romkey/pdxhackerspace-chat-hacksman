@@ -21,12 +21,13 @@ events feed, the answer log and thumbs-up/down feedback are kept in SQLite.
 | `src/chat_hacksman/__main__.py` | The `chat-hacksman` command: reads settings, starts uvicorn |
 | `src/chat_hacksman/config.py` | `Settings` from environment variables; embedding query prefixes |
 | `src/chat_hacksman/server.py` | The FastAPI app (`create_app`) and its HTTP API |
-| `src/chat_hacksman/rag.py` | Hybrid (dense + BM25) search of Qdrant, filters, authority pass |
+| `src/chat_hacksman/rag.py` | Hybrid (dense + BM25) search of Qdrant, filters, authority and diversity passes, the Slack channel directory |
 | `src/chat_hacksman/rerank.py` | Optional reranker client (Jina/Cohere and TEI formats) |
 | `src/chat_hacksman/llm.py` | Answering rules, prompt, query rewrite, streamed chat completions |
 | `src/chat_hacksman/storage.py` | SQLite: settings, history, feedback, events, LLM server status |
 | `src/chat_hacksman/topics.py` | Fetches and caches the topics/events feed |
 | `src/chat_hacksman/events.py` | The `find_events` tool: queries EventManager for past and upcoming events |
+| `src/chat_hacksman/slack_channels.py` | Keeps Slack channels that don't exist out of answers |
 | `src/chat_hacksman/models.py` | Pydantic request/response models |
 | `src/chat_hacksman/static/` | The browser UI |
 | `tests/` | pytest tests |
@@ -55,7 +56,10 @@ A question goes through these steps:
    scores every candidate against the query; the best `RAG_TOP_N` (8) go
    on, preferring higher `authority` (policy and signs, then the wiki...)
    when relevance is close, and always including a relevant policy or
-   sign. Without `EVENTS_API_URL`, schedule questions with no event hits
+   sign. Then breadth: a kind of source with nothing among those (the
+   library catalog, audiobooks, Slack...) gets one place if it has a
+   chunk that is good enough (`RAG_DIVERSITY_MIN_RELEVANCE`), and none
+   if it doesn't. Without `EVENTS_API_URL`, schedule questions with no event hits
    get upcoming events from the live feed.
 5. **Answer.** The fixed answering rules, the bot's prompt, the local
    date, time and weekday (in `SPACE_TIMEZONE`) and the sources (marked as
@@ -63,8 +67,10 @@ A question goes through these steps:
    back. With `EVENTS_API_URL` set, the model is offered a `find_events`
    tool (see [Events](#events)). With no sources and no tool, the bot says
    it can't answer and gives next steps, without calling the model.
-6. **Check and record.** The answer counts as answered if it cites a
-   source. The question, answer, retrieved document IDs, topics and
+6. **Check and record.** A Slack channel the answer names that isn't in
+   the Slack ingester's channel directory in Qdrant (the model is given
+   that list too) is replaced by "the space's Slack". The answer counts
+   as answered if it cites a source. The question, answer, retrieved document IDs, topics and
    whether it was answered are saved (never who asked), unless it's a
    temporary chat. `GET /api/reports/unanswered` is the to-do list for the
    wiki.
@@ -74,8 +80,11 @@ A question goes through these steps:
 With `EVENTS_API_URL` set, dates and times of events come from
 EventManager, live, never from the index. The model can call
 `find_events(query, direction, start, end, kind, limit)`: upcoming
-(soonest first) or past (most recent first), optionally in a date window
-and of one kind (`event`, `training`, `maintenance`, `reservation`).
+(soonest first), past (most recent first) or any (both), optionally in a
+date window and of one kind (`event`, `training`, `maintenance`,
+`reservation`). When nothing matches the subject one way, the other way is
+tried before the model is told there is nothing ("no Dorkbot is scheduled;
+the last one was...").
 Chat Hacksman asks EventManager's `GET /api/v1/occurrences` (see
 [docs/plans/event-manager-events-api.md](docs/plans/event-manager-events-api.md))
 and gives each occurrence back as a numbered source the model cites. A
@@ -86,7 +95,8 @@ points (`record_type: occurrence`).
 If EventManager is down, the model is told so and points to its calendar
 page. If the LLM server refuses requests with tools (llama-server without
 `--jinja`), the chat is asked again without them, with the next few events
-as sources; `EVENTS_MODE=prefetch` does that for every chat.
+as sources (and the last few, if the question is about the past);
+`EVENTS_MODE=prefetch` does that for every chat.
 
 If Qdrant or the embedding server is unreachable, nothing is found and the
 bot says so; if the reranker is, the search order is used; if Qdrant can't

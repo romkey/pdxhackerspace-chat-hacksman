@@ -8,10 +8,19 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chat_hacksman.config import Settings
+from chat_hacksman.rag import RagService
 from chat_hacksman.server import create_app
 
 Handler = Callable[[httpx.Request], httpx.Response]
 MakeClient = Callable[..., TestClient]
+
+
+@pytest.fixture(autouse=True)
+def slack_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Slack channel directory is unknown, so no test reads it from
+    Qdrant by accident. A test that wants one sets RagService.slack_channels
+    itself; tests/test_rag.py overrides this fixture to test the real one."""
+    monkeypatch.setattr(RagService, "slack_channels", lambda self: None)
 
 
 @pytest.fixture
