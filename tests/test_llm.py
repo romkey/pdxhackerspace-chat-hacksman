@@ -887,3 +887,4 @@ def test_rules_cover_breadth_real_channels_and_past_events() -> None:
     assert "Use every kind that has something good" in ANSWERING_RULES
     assert "Never make up a channel name" in ANSWERING_RULES
     assert "past events as well as current and future" in ANSWERING_RULES
+    assert "look again with dates" in ANSWERING_RULES

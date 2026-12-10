@@ -9,6 +9,13 @@ described by their git tags and commit messages.
 
 ### Fixed
 
+- Older events are no longer out of reach. A `find_events` call without
+  dates returns only the 20 nearest entries each way, often a few weeks,
+  and the model took that as where the calendar ends. EventManager's
+  `more` flag is now read: when it had more, the result tells the model
+  there are older (or later) entries and to call again with `start` and
+  `end`. The tool's description says the calendar goes back more than a
+  year, and the answering rules say to look again with dates.
 - Reranking with a 512-token model such as `bge-reranker-base` could fail
   with HTTP 400. Query and chunk were cut to `RERANK_CONTEXT_LENGTH` counted
   as one token per word, but tokenizers make about 1.3 tokens of an English

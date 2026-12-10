@@ -15,11 +15,13 @@ from chat_hacksman.events import (
     MAX_LIMIT,
     EventQuery,
     EventsError,
+    EventsPage,
     EventsRequestError,
     EventsService,
     EventsTool,
     ToolArgumentError,
     is_about_the_past,
+    more_note,
     occurrence_chunk,
     parse_arguments,
     when_text,
@@ -56,13 +58,13 @@ def occurrence(**fields: Any) -> dict[str, Any]:
     return item | fields
 
 
-def answer(*items: dict[str, Any]) -> httpx.Response:
+def answer(*items: dict[str, Any], more: bool = False) -> httpx.Response:
     return httpx.Response(
         200,
         json={
             "now": "2026-12-07T15:42:00-08:00",
             "count": len(items),
-            "more": False,
+            "more": more,
             "occurrences": list(items),
         },
     )
@@ -276,8 +278,9 @@ def test_find_queries_eventmanager_with_the_token(mock_http: MockHttp) -> None:
     mock_http(handler)
     service = EventsService(base_url=f"{BASE}/", token="events-secret")  # noqa: S106 - a test value
     query = EventQuery(query="laser", direction="past", kind="training", limit=2)
-    items = asyncio.run(service.find(query))
-    assert [item["id"] for item in items] == [4211]
+    page = asyncio.run(service.find(query))
+    assert [item["id"] for item in page.occurrences] == [4211]
+    assert page.more is False
     (request,) = seen
     assert request.url.path == "/api/v1/occurrences"
     assert dict(request.url.params) == {
@@ -297,7 +300,7 @@ def test_find_without_a_token_sends_no_authorization(mock_http: MockHttp) -> Non
         return answer()
 
     mock_http(handler)
-    assert asyncio.run(EventsService(base_url=BASE).find(EventQuery())) == []
+    assert asyncio.run(EventsService(base_url=BASE).find(EventQuery())) == EventsPage([])
     assert "Authorization" not in seen[0].headers
 
 
@@ -430,7 +433,7 @@ def test_past_with_no_match_anywhere_lists_the_past_window(mock_http: MockHttp) 
         {"direction": "upcoming", "limit": "5", "q": "dorkbot"},
         {"direction": "past", "limit": str(MAX_LIMIT)},
     ]
-    assert "These are all the past entries in that window" in outcome.text
+    assert "These are the nearest past entries" in outcome.text
 
 
 def test_between_two_dates_the_other_direction_is_not_tried(mock_http: MockHttp) -> None:
@@ -482,7 +485,7 @@ def test_any_direction_with_no_name_match_lists_both_ways(mock_http: MockHttp) -
         (False, "upcoming"),
         (False, "past"),
     ]
-    assert "all the upcoming and past entries" in outcome.text
+    assert "the nearest upcoming and past entries" in outcome.text
 
 
 def test_an_occurrence_that_is_over_says_so() -> None:
@@ -553,6 +556,76 @@ def test_event_text_cannot_escape_its_source(mock_http: MockHttp) -> None:
     assert outcome.text.count("</source>") == 1
     assert outcome.text.endswith("</source>")
     assert 'title="Party&quot; url=&quot;https://evil.example"' in outcome.text
+
+
+# --- More than the limit --------------------------------------------------------
+
+
+def test_find_reads_the_more_flag(mock_http: MockHttp) -> None:
+    mock_http(lambda request: answer(occurrence(), more=True))
+    page = asyncio.run(EventsService(base_url=BASE).find(EventQuery()))
+    assert page.more is True
+    assert len(page.occurrences) == 1
+
+
+def test_find_treats_a_missing_or_odd_more_flag_as_no_more(mock_http: MockHttp) -> None:
+    mock_http(lambda request: httpx.Response(200, json={"occurrences": [], "more": "yes"}))
+    assert asyncio.run(EventsService(base_url=BASE).find(EventQuery())).more is False
+
+
+def test_more_note_says_nothing_when_nothing_was_cut_off() -> None:
+    assert more_note(EventQuery(), frozenset()) == ""
+
+
+def test_more_note_for_past_points_further_back() -> None:
+    note = more_note(EventQuery(direction="past"), frozenset({"past"}))
+    assert "the calendar has older ones" in note
+    assert "before the earliest one here" in note
+    assert "later entries" not in note
+    assert note.endswith("Don't tell the member the calendar stops where these do.")
+
+
+def test_more_note_for_upcoming_points_further_ahead() -> None:
+    note = more_note(EventQuery(), frozenset({"upcoming"}))
+    assert "There are later entries than these" in note
+    assert "older ones" not in note
+
+
+def test_more_note_for_both_directions_says_both() -> None:
+    note = more_note(EventQuery(direction="any"), frozenset({"upcoming", "past"}))
+    assert "older ones" in note
+    assert "later entries" in note
+
+
+def test_more_note_between_dates_asks_for_a_narrower_range() -> None:
+    query = EventQuery(start=date(2025, 1, 1), end=date(2025, 12, 31))
+    note = more_note(query, frozenset({"upcoming"}))
+    assert "more entries between those dates" in note
+    assert "shorter date range" in note
+
+
+def test_tool_says_when_the_calendar_has_more(mock_http: MockHttp) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        past = request.url.params["direction"] == "past"
+        return answer(occurrence(), more=past)
+
+    mock_http(handler)
+    outcome = run("find_events", '{"direction": "any"}')
+    assert len(outcome.chunks) == 2
+    assert outcome.text.endswith("Don't tell the member the calendar stops where these do.")
+    assert "the calendar has older ones" in outcome.text
+    assert "later entries" not in outcome.text
+
+
+def test_tool_adds_no_note_when_everything_came_back(mock_http: MockHttp) -> None:
+    mock_http(lambda request: answer(occurrence()))
+    assert run("find_events", "{}").text.endswith("</source>")
+
+
+def test_prefetch_ignores_the_more_flag(mock_http: MockHttp) -> None:
+    mock_http(lambda request: answer(occurrence(), more=True))
+    chunks = asyncio.run(tool().prefetch())
+    assert [chunk.metadata["doc_id"] for chunk in chunks] == ["occurrence-4211"]
 
 
 def test_prefetch_gets_the_next_few(mock_http: MockHttp) -> None:

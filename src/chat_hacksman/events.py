@@ -90,7 +90,9 @@ FIND_EVENTS_TOOL: dict[str, Any] = {
                         "was the last', 'what happened' and other questions about "
                         "what is over. any: both, the next ones and then the most "
                         "recent past ones; use it when the question doesn't say "
-                        "which, such as 'do we ever have' or 'tell me about'."
+                        "which, such as 'do we ever have' or 'tell me about'. "
+                        f"Without start and end it reaches only the {MAX_LIMIT} "
+                        "nearest entries each way, often just a few weeks."
                     ),
                 },
                 "start": {
@@ -98,7 +100,8 @@ FIND_EVENTS_TOOL: dict[str, Any] = {
                     "description": (
                         "First local date to include, YYYY-MM-DD. Use with end for "
                         "a particular day, weekend, week, month or year, in the "
-                        "past or the future."
+                        "past or the future. The calendar goes back more than a "
+                        "year: give dates to look further back than a few weeks."
                     ),
                 },
                 "end": {
@@ -337,6 +340,49 @@ def occurrence_chunk(item: dict[str, Any], tz: ZoneInfo, fetched_at: datetime) -
     return ContextChunk(collection=SOURCE_NAME, score=1.0, text="\n".join(lines), metadata=metadata)
 
 
+@dataclass(frozen=True, slots=True)
+class EventsPage:
+    """One answer from EventManager. more: it had entries past the limit."""
+
+    occurrences: list[dict[str, Any]]
+    more: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Found:
+    """Occurrences for one find_events call. cut_off: the directions
+    (upcoming, past) where EventManager had more than it returned."""
+
+    chunks: list[ContextChunk]
+    cut_off: frozenset[str] = frozenset()
+
+
+def more_note(query: EventQuery, cut_off: frozenset[str]) -> str:
+    """What to tell the model when EventManager had more entries than it
+    returned, so it looks again instead of taking these as all there is."""
+    if not cut_off:
+        return ""
+    if query.bounded:
+        return (
+            "\n\nThere are more entries between those dates than these. To see "
+            f"the rest, call {TOOL_NAME} again with a shorter date range or a query."
+        )
+    notes = []
+    if PAST in cut_off:
+        notes.append(
+            "These are only the most recent past entries; the calendar has older "
+            f"ones. To see them, call {TOOL_NAME} again with start and end dates "
+            "before the earliest one here."
+        )
+    if UPCOMING in cut_off:
+        notes.append(
+            "There are later entries than these. To see them, call "
+            f"{TOOL_NAME} again with start and end dates after the last one here."
+        )
+    notes.append("Don't tell the member the calendar stops where these do.")
+    return "\n\n" + " ".join(notes)
+
+
 @dataclass(slots=True)
 class EventsService:
     """Client for EventManager's occurrence query API."""
@@ -349,8 +395,9 @@ class EventsService:
     def calendar_url(self) -> str:
         return f"{self.base_url.rstrip('/')}/calendar"
 
-    async def find(self, query: EventQuery) -> list[dict[str, Any]]:
-        """The occurrences EventManager returns for `query`, in its order.
+    async def find(self, query: EventQuery) -> EventsPage:
+        """The occurrences EventManager returns for `query`, in its order,
+        and whether it had more than the limit.
 
         Raises EventsRequestError if it refuses the query, EventsError if it
         can't be reached or answers with something unusable.
@@ -373,7 +420,10 @@ class EventsService:
         occurrences = payload.get("occurrences") if isinstance(payload, dict) else None
         if not isinstance(occurrences, list):
             raise EventsError("the answer has no occurrences list")
-        return [item for item in occurrences if isinstance(item, dict)]
+        return EventsPage(
+            occurrences=[item for item in occurrences if isinstance(item, dict)],
+            more=payload.get("more") is True,
+        )
 
 
 def _error_message(response: httpx.Response) -> str:
@@ -401,20 +451,22 @@ class EventsTool:
     def status_text(self, name: str) -> str:
         return CHECKING if name == TOOL_NAME else "Looking that up…"
 
-    async def _ask(self, query: EventQuery) -> list[ContextChunk]:
+    async def _ask(self, query: EventQuery) -> Found:
         """One request to EventManager; query.direction is upcoming or past."""
         started = perf_counter()
-        items = await self.service.find(query)
+        page = await self.service.find(query)
         logger.info(
-            "Events query %s returned=%d ms=%.1f",
+            "Events query %s returned=%d more=%s ms=%.1f",
             query.describe(),
-            len(items),
+            len(page.occurrences),
+            page.more,
             (perf_counter() - started) * 1000.0,
         )
         fetched_at = datetime.now(self.tz)
-        return [occurrence_chunk(item, self.tz, fetched_at) for item in items]
+        chunks = [occurrence_chunk(item, self.tz, fetched_at) for item in page.occurrences]
+        return Found(chunks, frozenset({query.direction}) if page.more else frozenset())
 
-    async def _chunks(self, query: EventQuery) -> list[ContextChunk]:
+    async def _chunks(self, query: EventQuery) -> Found:
         """The occurrences for `query`. Direction any: the upcoming ones,
         soonest first, then the past ones, most recent first, up to the
         limit of each."""
@@ -424,31 +476,36 @@ class EventsTool:
             # Between two dates the direction only sets the order.
             return await self._ask(replace(query, direction=UPCOMING))
         upcoming = await self._ask(replace(query, direction=UPCOMING))
-        return upcoming + await self._ask(replace(query, direction=PAST))
+        past = await self._ask(replace(query, direction=PAST))
+        return Found(upcoming.chunks + past.chunks, upcoming.cut_off | past.cut_off)
 
-    async def _widened(self, query: EventQuery) -> tuple[list[ContextChunk], str]:
+    async def _widened(self, query: EventQuery) -> tuple[Found, str]:
         """What to offer when nothing matched query.query: the same subject
-        in the other direction, else everything in the window for the model
-        to pick from. With the note that says which."""
+        in the other direction, else the nearest entries for the model to
+        pick from. With the note that says which."""
         subject = query.query
         if not query.bounded and query.direction != ANY:
             other = PAST if query.direction == UPCOMING else UPCOMING
-            chunks = await self._ask(replace(query, direction=other))
-            if chunks:
-                found, missing = (
+            found = await self._ask(replace(query, direction=other))
+            if found.chunks:
+                which, missing = (
                     ("most recent past", "upcoming") if other == PAST else ("upcoming", "past")
                 )
-                return chunks, (
+                return found, (
                     f"Nothing {missing} on the calendar matched {subject!r}. These are "
-                    f"the {found} entries that do: say there is nothing {missing}, then "
+                    f"the {which} entries that do: say there is nothing {missing}, then "
                     "give these if they help.\n\n"
                 )
         # The words may not match the title; let the model pick instead.
-        chunks = await self._chunks(replace(query, query=None, limit=MAX_LIMIT))
-        return chunks, (
-            f"Nothing on the calendar matched {subject!r} by name. These are all the "
-            f"{WINDOW_WORDS[query.direction]} entries in that window: use the ones "
-            "that are about it, or say none are.\n\n"
+        found = await self._chunks(replace(query, query=None, limit=MAX_LIMIT))
+        entries = (
+            "entries between those dates"
+            if query.bounded
+            else f"nearest {WINDOW_WORDS[query.direction]} entries"
+        )
+        return found, (
+            f"Nothing on the calendar matched {subject!r} by name. These are the "
+            f"{entries}: use the ones that are about it, or say none are.\n\n"
         )
 
     async def run(self, name: str, arguments: str, first_id: int) -> ToolOutcome:
@@ -462,9 +519,9 @@ class EventsTool:
             return ToolOutcome(f"Invalid arguments: {exc}. Call {TOOL_NAME} again, fixed.")
         note = ""
         try:
-            chunks = await self._chunks(query)
-            if not chunks and query.query:
-                chunks, note = await self._widened(query)
+            found = await self._chunks(query)
+            if not found.chunks and query.query:
+                found, note = await self._widened(query)
         except EventsRequestError as exc:
             return ToolOutcome(f"The calendar refused the query: {exc}. Fix it and try again.")
         except EventsError as exc:
@@ -473,15 +530,16 @@ class EventsTool:
                 "The events calendar could not be reached, so no event times are "
                 f"available. Say so, and point the member to {self.service.calendar_url}"
             )
-        if not chunks:
+        if not found.chunks:
             return ToolOutcome(
                 "No calendar entries matched. Say so; don't guess dates. The full "
                 f"calendar is at {self.service.calendar_url}"
             )
         sources = "\n\n".join(
-            format_source(number, chunk) for number, chunk in enumerate(chunks, start=first_id)
+            format_source(number, chunk)
+            for number, chunk in enumerate(found.chunks, start=first_id)
         )
-        return ToolOutcome(note + sources, chunks)
+        return ToolOutcome(note + sources + more_note(query, found.cut_off), found.chunks)
 
     async def prefetch(self, question: str = "") -> list[ContextChunk]:
         """The next few occurrences, for a model that doesn't call tools;
@@ -489,7 +547,8 @@ class EventsTool:
         Empty if EventManager can't be reached."""
         direction = ANY if is_about_the_past(question) else UPCOMING
         try:
-            return await self._chunks(EventQuery(direction=direction, limit=self.prefetch_limit))
+            found = await self._chunks(EventQuery(direction=direction, limit=self.prefetch_limit))
+            return found.chunks
         except EventsError as exc:
             logger.warning("Prefetching events failed: %s", exc)
             return []
