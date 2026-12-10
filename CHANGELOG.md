@@ -7,6 +7,8 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+## [0.12.1] - 2026-12-10
+
 ### Added
 
 - Broader answers. After the authority pass, each kind of source with
