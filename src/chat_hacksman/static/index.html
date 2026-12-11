@@ -6,6 +6,8 @@
     <title>Chat Hacksman</title>
     <style>
       body { font-family: system-ui, sans-serif; margin: 0; background: #111827; color: #f3f4f6; min-height: 100vh; display: flex; flex-direction: column; }
+      /* hidden always hides: a display rule (.navbar form, say) would otherwise beat it. */
+      [hidden] { display: none !important; }
       .navbar { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; padding: 0.6rem 1rem; background: #1f2937; border-bottom: 1px solid #374151; }
       .navbar .brand { font-size: 1.25rem; font-weight: 700; color: #f9fafb; margin: 0; }
       .navbar .nav-links { display: flex; gap: 0.5rem; }
