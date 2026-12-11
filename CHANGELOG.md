@@ -7,6 +7,8 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
 ### Added
 
 - Admins. Members of `OIDC_ADMIN_GROUP` (from the ID token's groups claim,
