@@ -7,6 +7,21 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+### Added
+
+- Debug traces for admins. A "Debug" checkbox in the settings panel (kept
+  in the browser) asks for a trace with each answer, shown under it and
+  copyable as JSON: the search query and how it was rewritten; each
+  collection's candidate chunks in search order with source, title, tier,
+  authority and scores; the rerank scores, or why reranking didn't run;
+  the chunks chosen for the model; each EventManager request with its
+  parameters and the answer exactly as it came (or the error); the
+  events-feed fallback or prefetch; every `find_events` call's arguments
+  and the text the model got back; the Slack channel directory and any
+  channel names removed; and every line the app and httpx logged for that
+  chat, at `LOG_LEVEL`. `POST /api/chat` takes `"debug": true`; it is
+  ignored for anyone who isn't an admin. Failed chats carry the trace too.
+
 ## [0.15.0] - 2026-12-11
 
 ### Added

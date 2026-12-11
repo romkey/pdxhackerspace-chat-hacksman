@@ -36,6 +36,7 @@ const fields = {
   ragCollections: el("rag-collections"),
   conversation: el("conversation"),
   temporaryChat: el("temporary-chat"),
+  debugMode: el("debug-mode"),
   users: el("users"),
   historyUser: el("history-user"),
   feedbackUser: el("feedback-user"),
@@ -55,6 +56,8 @@ let conversation = [];
 // True while an answer is on its way; one question at a time.
 let asking = false;
 const HISTORY_TURNS_SENT = 12;
+// The admin's debug choice, kept in this browser only.
+const DEBUG_KEY = "chatHacksman.debug";
 const PERFORMANCE_HISTORY_LIMIT = 20;
 const diagnosticsState = {
   health: { status: "unknown", checkedAt: null, error: null },
@@ -1095,9 +1098,10 @@ function buildTurn(turn) {
   body.className = "turn-answer";
   const extras = document.createElement("div");
   const grade = buildGrade(turn);
-  bubble.append(body, extras, grade.root);
+  const debugBox = document.createElement("div");
+  bubble.append(body, extras, grade.root, debugBox);
   bot.append(messageLabel("Hacksman"), bubble);
-  turn.view = { user, bot, body, extras, grade };
+  turn.view = { user, bot, body, extras, grade, debug: debugBox, debugDrawn: null };
 }
 
 // Redraws a turn's answer, sources, timing and grading form in place.
@@ -1140,6 +1144,71 @@ function updateTurn(turn) {
   }
   view.grade.root.hidden = Boolean(turn.pending || turn.failed);
   updateGrade(turn);
+  // Drawn once per trace, so an open section stays open while it's read.
+  if (view.debugDrawn !== turn.debug) {
+    view.debugDrawn = turn.debug;
+    view.debug.replaceChildren();
+    if (turn.debug) {
+      view.debug.append(renderDebugTrace(turn.debug));
+    }
+  }
+}
+
+// An admin's debug trace: one line per step, each opening to its data.
+function renderDebugTrace(entries) {
+  const root = document.createElement("details");
+  root.className = "turn-debug";
+  const summary = document.createElement("summary");
+  const stages = Array.from(new Set(entries.map((entry) => entry.stage))).join(", ");
+  summary.textContent = `Debug trace: ${entries.length} steps (${stages})`;
+  root.append(summary);
+  const actions = document.createElement("div");
+  actions.className = "debug-actions";
+  const copy = document.createElement("button");
+  copy.type = "button";
+  copy.className = "secondary";
+  copy.textContent = "Copy trace as JSON";
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(entries, null, 2));
+      copy.textContent = "Copied";
+    } catch {
+      copy.textContent = "Copy failed";
+    }
+  });
+  actions.append(copy);
+  root.append(actions);
+  for (const entry of entries) {
+    const label = document.createDocumentFragment();
+    const stage = document.createElement("span");
+    stage.className = "debug-stage";
+    stage.textContent = `[${entry.stage}] `;
+    const at = document.createElement("span");
+    at.className = "debug-at";
+    at.textContent = `+${Math.round(entry.at_ms ?? 0)}ms `;
+    label.append(stage, at, entry.title);
+    if (entry.data === null || entry.data === undefined) {
+      const line = document.createElement("div");
+      line.className = "debug-entry plain";
+      line.append(label);
+      root.append(line);
+      continue;
+    }
+    const item = document.createElement("details");
+    item.className = "debug-entry";
+    const head = document.createElement("summary");
+    head.append(label);
+    const data = document.createElement("pre");
+    data.textContent =
+      typeof entry.data === "string" ? entry.data : JSON.stringify(entry.data, null, 2);
+    item.append(head, data);
+    root.append(item);
+  }
+  return root;
+}
+
+function debugWanted() {
+  return Boolean(isAdmin && fields.debugMode && fields.debugMode.checked);
 }
 
 // Redraws one turn while it streams, keeping the transcript at its end if
@@ -1354,6 +1423,7 @@ function chatError(message, body) {
   const err = new Error(message);
   err.timings = body?.timings || null;
   err.timingStats = body?.timing_stats || null;
+  err.debug = body?.debug || null;
   return err;
 }
 
@@ -1412,6 +1482,7 @@ async function askQuestion() {
         history,
         temporary_chat: fields.temporaryChat.checked,
         stream: true,
+        debug: debugWanted(),
       }),
     });
     if (!response.ok) {
@@ -1426,6 +1497,7 @@ async function askQuestion() {
     turn.timings = data.timings || null;
     turn.historyId = data.history_id ?? null;
     turn.model = (data.metrics && data.metrics.model) || turn.model;
+    turn.debug = data.debug || null;
     updateTimingStats(data.timing_stats);
     refreshTurn(turn);
     diagnosticsState.rag.lastContextChunks = turn.sources.length;
@@ -1469,6 +1541,7 @@ async function askQuestion() {
     turn.failed = true;
     turn.answer = `Request failed: ${message}`;
     turn.timings = err?.timings || null;
+    turn.debug = err?.debug || null;
     updateTimingStats(err?.timingStats);
     refreshTurn(turn);
     diagnosticsState.rag.lastError = message;
@@ -1615,6 +1688,13 @@ bindClick("new-conversation", () => {
   showStatus("New conversation started.");
   fields.question?.focus();
 });
+if (fields.debugMode) {
+  fields.debugMode.checked = localStorage.getItem(DEBUG_KEY) === "1";
+  fields.debugMode.addEventListener("change", () => {
+    localStorage.setItem(DEBUG_KEY, fields.debugMode.checked ? "1" : "0");
+  });
+}
+
 if (fields.temporaryChat) {
   fields.temporaryChat.addEventListener("change", () => {
     diagnosticsState.rag.temporaryChat = fields.temporaryChat.checked;

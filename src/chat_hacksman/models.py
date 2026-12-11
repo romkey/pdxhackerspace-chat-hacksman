@@ -130,6 +130,20 @@ class ChatRequest(BaseModel):
     temporary_chat: bool = False
     # Stream the answer as newline-delimited JSON events.
     stream: bool = False
+    # Admins only: return a trace of what the RAG pipeline and EventManager
+    # gave (see debug.py). Ignored for anyone else.
+    debug: bool = False
+
+
+class DebugEntry(BaseModel):
+    """One step of a debug trace."""
+
+    # Where it came from: rag, rerank, select, events, tool, log...
+    stage: str
+    title: str
+    # Milliseconds since the chat arrived.
+    at_ms: float = 0.0
+    data: Any = None
 
 
 class StageAverage(BaseModel):
@@ -167,6 +181,8 @@ class ChatResponse(BaseModel):
     timings: dict[str, float] = Field(default_factory=dict)
     # Running averages over every chat timed (see TimingStatsResponse).
     timing_stats: TimingStatsResponse | None = None
+    # The debug trace, when an admin asked for one.
+    debug: list[DebugEntry] | None = None
 
 
 class HistoryRecord(BaseModel):

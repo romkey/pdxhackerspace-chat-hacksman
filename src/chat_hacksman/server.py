@@ -31,7 +31,7 @@ from fastapi.responses import (
 )
 from fastapi.staticfiles import StaticFiles
 
-from chat_hacksman import __version__
+from chat_hacksman import __version__, debug
 from chat_hacksman.auth import (
     SESSION_COOKIE,
     OidcClient,
@@ -369,6 +369,8 @@ class Prepared:
     timer: StageTimer = field(default_factory=StageTimer)
     # The Slack channels that exist; None if that isn't known.
     slack_channels: frozenset[str] | None = None
+    # The debug trace, when an admin asked for one.
+    trace: debug.DebugTrace | None = None
 
 
 def _doc_ids(context: list[ContextChunk]) -> list[str]:
@@ -433,6 +435,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             "OIDC_ADMIN_GROUP is unset, so nobody who logs in by single sign-on is an admin"
         )
 
+    debug.install_log_handler()
     app = FastAPI(title="Chat Hacksman", version=__version__)
     app.state.services = svc
     app.add_middleware(
@@ -817,14 +820,20 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         )
         return report
 
-    def failure(timer: StageTimer, detail: str) -> dict[str, Any]:
-        """The body of a failed chat: why, and how long it took."""
+    def failure(
+        timer: StageTimer, detail: str, trace: debug.DebugTrace | None = None
+    ) -> dict[str, Any]:
+        """The body of a failed chat: why, how long it took and, if an
+        admin asked, the debug trace."""
         timings = record_timings(timer, error=True)
-        return {
+        body: dict[str, Any] = {
             "detail": detail,
             "timings": timings,
             "timing_stats": storage.get_timing_stats().model_dump(mode="json"),
         }
+        if trace is not None:
+            body["debug"] = [entry.model_dump(mode="json") for entry in trace.result()]
+        return body
 
     @app.get(
         "/api/reports/unanswered", response_model=UnansweredReport, dependencies=[Depends(admin)]
@@ -885,6 +894,16 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                 settings=settings, question=request.question, history=history
             )
         rewrite_latency_ms = timer.stages[REWRITE]
+        debug.add(
+            "rewrite",
+            "Search query"
+            + (" (rewritten with the conversation)" if search_query != request.question else ""),
+            {
+                "question": request.question,
+                "search_query": search_query,
+                "history_turns": len(history),
+            },
+        )
         rag_started = perf_counter()
         enabled = available_collections(settings.enabled_rag_collections)
         context = await svc.rag.retrieve(search_query, enabled_collections=enabled, timer=timer)
@@ -895,14 +914,42 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                 chunk.metadata.get("source") == "event" for chunk in context
             ):
                 with timer.stage(EVENTS):
-                    context.extend(_build_fallback_events_context(svc, limit=3))
+                    fallback = _build_fallback_events_context(svc, limit=3)
+                context.extend(fallback)
+                debug.add(
+                    "events",
+                    f"EventManager isn't configured; added {len(fallback)} entries from the "
+                    "cached events feed (cancellations are not checked there)",
+                    [debug.chunk_summary(chunk) for chunk in fallback],
+                )
         elif config.events_mode == "prefetch":
             with timer.stage(EVENTS):
-                context.extend(await svc.events.prefetch(search_query))
+                prefetched = await svc.events.prefetch(search_query)
+            context.extend(prefetched)
+            debug.add(
+                "events",
+                f"EVENTS_MODE=prefetch: added {len(prefetched)} occurrences to the sources",
+                [debug.chunk_summary(chunk) for chunk in prefetched],
+            )
         else:
             tools = svc.events
+            debug.add("events", "The model may call find_events while answering")
         # The directory is read from Qdrant; never fail a chat over it.
         slack_channels = svc.rag.slack_channels() if enabled else None
+        debug.add(
+            "slack",
+            "Slack channel directory"
+            + (" unavailable: channel names aren't checked" if slack_channels is None else ""),
+            sorted(slack_channels) if slack_channels is not None else None,
+        )
+        debug.add(
+            "context",
+            f"{len(context)} sources go to the model before any tool call",
+            [
+                {"number": number, **debug.chunk_summary(chunk)}
+                for number, chunk in enumerate(context, start=1)
+            ],
+        )
         logger.info(
             "Chat request history_turns=%d rewritten=%s sources=%d",
             len(history),
@@ -919,6 +966,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             tools=tools,
             timer=timer,
             slack_channels=slack_channels,
+            trace=debug.current(),
         )
 
     def finish(
@@ -938,6 +986,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             known = prepared.slack_channels | channels_in_sources(prepared.context)
             answer, unknown = remove_unknown(answer, known)
             if unknown:
+                debug.add("slack", "Removed channel names that don't exist", sorted(unknown))
                 logger.warning(
                     "Answer named Slack channels that don't exist; removed: %s",
                     ", ".join(f"#{name}" for name in unknown),
@@ -951,6 +1000,8 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             response = _response(request, prepared, answer, llm_result)
         response.timings = record_timings(timer)
         response.timing_stats = storage.get_timing_stats()
+        if prepared.trace is not None:
+            response.debug = prepared.trace.result()
         if not request.temporary_chat:
             context = prepared.context
             response.history_id = (
@@ -1025,6 +1076,14 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
     async def stream_chat(
         request: ChatRequest, settings: AppSettings, prepared: Prepared, username: str | None
     ) -> AsyncIterator[bytes]:
+        """The streamed answer, with the chat's debug trace active while it runs."""
+        with debug.tracing(prepared.trace):
+            async for chunk in stream_answer(request, settings, prepared, username):
+                yield chunk
+
+    async def stream_answer(
+        request: ChatRequest, settings: AppSettings, prepared: Prepared, username: str | None
+    ) -> AsyncIterator[bytes]:
         def line(event: dict[str, Any]) -> bytes:
             return (json.dumps(event) + "\n").encode()
 
@@ -1047,7 +1106,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                         yield line({"type": "delta", "text": piece})
         except LlmError as exc:
             logger.warning("Streamed chat failed: %s", exc)
-            yield line({"type": "error", **failure(prepared.timer, str(exc))})
+            yield line({"type": "error", **failure(prepared.timer, str(exc), prepared.trace)})
             return
         except asyncio.CancelledError, GeneratorExit:
             # The browser went away mid-answer (closed, reloaded): save the
@@ -1063,6 +1122,14 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
 
     @app.post("/api/chat", response_model=ChatResponse)
     async def post_chat(request: ChatRequest, who: Annotated[Viewer, Depends(viewer)]) -> Response:
+        # Only admins get a debug trace; anyone else's debug flag is ignored.
+        trace = debug.DebugTrace() if request.debug and who.is_admin else None
+        if request.debug and not who.is_admin:
+            logger.info("Ignoring a debug request from a non-admin")
+        with debug.tracing(trace):
+            return await answer_chat(request, who)
+
+    async def answer_chat(request: ChatRequest, who: Viewer) -> Response:
         settings = storage.get_settings()
         prepared = await prepare(request, settings)
         if not prepared.context and prepared.tools is None:
@@ -1094,7 +1161,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                 )
         except LlmError as exc:
             logger.warning("Chat failed: %s", exc)
-            return JSONResponse(failure(prepared.timer, str(exc)), status_code=502)
+            return JSONResponse(failure(prepared.timer, str(exc), prepared.trace), status_code=502)
         response = finish(request, settings, prepared, llm_result.answer, llm_result, who.username)
         return Response(response.model_dump_json(), media_type="application/json")
 

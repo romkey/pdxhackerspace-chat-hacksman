@@ -11,7 +11,7 @@ as unset.
 |----------|---------|---------|
 | `APP_HOST` | `127.0.0.1` (`0.0.0.0` in the image) | Address to listen on |
 | `APP_PORT` | `8000` | Port to listen on, 1-65535 |
-| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL` |
+| `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. An admin's debug trace includes the log lines written at this level |
 | `SPACE_TIMEZONE` | `America/Los_Angeles` | The space's IANA timezone. Each chat tells the model the local date, time, weekday and timezone in it ("Now: Monday, December 7, 2026, 3:42 PM PST"), so "today" and "this weekend" mean the space's |
 | `CHAT_HACKSMAN_DB_PATH` | `data/chat_hacksman.db` (`/data/chat_hacksman.db` in the image) | SQLite database: settings, chat history, feedback, feed events |
 | `REPO_URL` | `https://github.com/romkey/pdxhackerspace-chat-hacksman` | Link shown in the UI |

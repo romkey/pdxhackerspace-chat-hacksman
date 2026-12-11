@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 
+from chat_hacksman import debug
 from chat_hacksman.llm import ToolOutcome, format_now, format_source
 from chat_hacksman.models import ContextChunk
 
@@ -404,11 +405,18 @@ class EventsService:
         """
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         url = f"{self.base_url.rstrip('/')}{OCCURRENCES_PATH}"
+        params = query.params()
         try:
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
-                response = await client.get(url, params=query.params(), headers=headers)
+                response = await client.get(url, params=params, headers=headers)
         except httpx.HTTPError as exc:
+            debug.add(
+                "events",
+                f"EventManager request failed: {type(exc).__name__}",
+                {"url": url, "params": params, "error": str(exc)},
+            )
             raise EventsError(f"{type(exc).__name__}: {exc}") from exc
+        _trace_answer(url, params, response)
         if response.status_code == 400:
             raise EventsRequestError(_error_message(response))
         if response.status_code >= 300:
@@ -424,6 +432,25 @@ class EventsService:
             occurrences=[item for item in occurrences if isinstance(item, dict)],
             more=payload.get("more") is True,
         )
+
+
+def _trace_answer(url: str, params: dict[str, str], response: httpx.Response) -> None:
+    """Put EventManager's answer in the debug trace, as it came."""
+    if not debug.enabled():
+        return
+    try:
+        body: Any = response.json()
+    except ValueError:
+        body = debug.preview(response.text, 4000)
+    count = (
+        len(body["occurrences"])
+        if isinstance(body, dict) and isinstance(body.get("occurrences"), list)
+        else None
+    )
+    title = f"EventManager answered HTTP {response.status_code}"
+    if count is not None:
+        title += f" with {count} occurrences" + (", and has more" if body.get("more") else "")
+    debug.add("events", title, {"url": url, "params": params, "response": body})
 
 
 def _error_message(response: httpx.Response) -> str:
@@ -511,6 +538,16 @@ class EventsTool:
     async def run(self, name: str, arguments: str, first_id: int) -> ToolOutcome:
         """Run one tool call. Never raises: problems become text the model
         reads, so it can fix its arguments or tell the member."""
+        debug.add("tool", f"The model called {name}", {"arguments": arguments})
+        outcome = await self._run(name, arguments, first_id)
+        debug.add(
+            "tool",
+            f"{name} gave the model {len(outcome.chunks)} sources, numbered from {first_id}",
+            {"text": outcome.text},
+        )
+        return outcome
+
+    async def _run(self, name: str, arguments: str, first_id: int) -> ToolOutcome:
         if name != TOOL_NAME:
             return ToolOutcome(f"There is no tool named {name!r}; the only tool is {TOOL_NAME}.")
         try:

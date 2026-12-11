@@ -43,6 +43,7 @@ from qdrant_client.http.models import (
     Prefetch,
 )
 
+from chat_hacksman import debug
 from chat_hacksman.models import ContextChunk
 from chat_hacksman.rerank import Reranker
 from chat_hacksman.timing import EMBED, QDRANT, RERANK, SELECT, StageTimer
@@ -198,6 +199,17 @@ def _chunk_from_payload(collection: str, score: float, payload: dict[str, Any]) 
         text=text.strip() if isinstance(text, str) else "",
         metadata=payload,
     )
+
+
+def _score_line(chunk: ContextChunk) -> dict[str, Any]:
+    """A trace line for a reranked chunk: which it is and both scores."""
+    return {
+        "collection": chunk.collection,
+        "source": chunk.metadata.get("source"),
+        "title": chunk.metadata.get("title"),
+        "score": round(chunk.score, 4),
+        "rerank_score": round(chunk.rerank_score, 4) if chunk.rerank_score is not None else None,
+    }
 
 
 def _rerank_text(chunk: ContextChunk) -> str:
@@ -508,6 +520,17 @@ class RagService:
             logger.info("Skipping retrieval because no collections are enabled")
             return []
         logger.info("Running retrieval across collections=%s", ",".join(target_collections))
+        debug.add(
+            "rag",
+            f"Searching {len(target_collections)} collections",
+            {
+                "query": query,
+                "collections": target_collections,
+                "allowed_tiers": list(self.allowed_tiers),
+                "candidates_per_collection": self.candidates,
+                "top_n": self.top_n,
+            },
+        )
         with timer.stage(EMBED):
             vector = await self._embed_query(query)
         if vector is None:
@@ -525,23 +548,51 @@ class RagService:
             if hits is None:
                 continue
             logger.info("Qdrant search for %s found %d hits", collection, len(hits))
+            found: list[ContextChunk] = []
             for hit in hits:
                 payload = hit.payload if isinstance(hit.payload, dict) else {}
                 chunk = _chunk_from_payload(collection, float(hit.score), payload)
                 if chunk.text:
-                    candidates.append(chunk)
+                    found.append(chunk)
+            candidates.extend(found)
+            if debug.enabled():
+                debug.add(
+                    "rag",
+                    f"{collection}: {len(hits)} hits, {len(found)} with text, in search order",
+                    [debug.chunk_summary(chunk) for chunk in found],
+                )
 
         candidates.sort(key=lambda chunk: chunk.score, reverse=True)
         if self.reranker is not None and candidates:
             with timer.stage(RERANK):
                 reranked = await self._rerank(self.reranker, query, candidates)
             if reranked is not None:
+                if debug.enabled():
+                    dropped = len(candidates) - len(reranked)
+                    debug.add(
+                        "rerank",
+                        f"Reranked {len(candidates)} chunks"
+                        + (f"; {dropped} under RERANK_MIN_SCORE dropped" if dropped else ""),
+                        [_score_line(chunk) for chunk in reranked],
+                    )
                 candidates = reranked
             else:
                 logger.warning("Reranking failed; using search order")
+        elif candidates:
+            debug.add("rerank", "No reranker configured; using search order")
         with timer.stage(SELECT):
             chosen = select_chunks(
                 candidates, self.top_n, self.authority_weight, self.diversity_min_relevance
+            )
+        if debug.enabled():
+            debug.add(
+                "select",
+                f"Chose {len(chosen)} of {len(candidates)} chunks for the model "
+                "(after the authority and diversity passes), in the order given",
+                [
+                    {"number": number, "kind": source_kind(chunk), **debug.chunk_summary(chunk)}
+                    for number, chunk in enumerate(chosen, start=1)
+                ],
             )
         logger.info(
             "Retrieval chose %d of %d candidate chunks from %s",
