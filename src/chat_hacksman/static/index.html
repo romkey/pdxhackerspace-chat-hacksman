@@ -192,6 +192,17 @@
       .users-table th { background: #111827; }
       .users-table td.num { text-align: right; }
       .users-table button { padding: 0.1rem 0.4rem; font-size: 0.8rem; margin-right: 0.25rem; }
+      .debug-toggle { display: block; margin-top: 0.6rem; }
+      .turn-debug { margin-top: 0.5rem; border: 1px dashed #4b5563; border-radius: 6px; padding: 0.3rem 0.5rem; font-size: 0.8rem; color: #d1d5db; }
+      .turn-debug > summary { cursor: pointer; color: #fde68a; }
+      .turn-debug .debug-actions { margin: 0.3rem 0; }
+      .turn-debug .debug-actions button { padding: 0.1rem 0.5rem; font-size: 0.78rem; }
+      .debug-entry { margin: 0.2rem 0; }
+      .debug-entry > summary, .debug-entry.plain { cursor: pointer; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+      .debug-entry.plain { cursor: default; color: #9ca3af; }
+      .debug-entry .debug-stage { color: #93c5fd; }
+      .debug-entry .debug-at { color: #6b7280; }
+      .debug-entry pre { margin: 0.3rem 0 0.5rem; padding: 0.5rem; background: #0f172a; border: 1px solid #374151; border-radius: 6px; max-height: 24rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.75rem; }
       .admin-badge { color: #fde68a; font-size: 0.75rem; margin-left: 0.3rem; }
       .timing-table tr.timing-key td { color: #fde68a; }
       .footer { margin-top: auto; border-top: 1px solid #374151; padding: 0.75rem 1rem; color: #9ca3af; font-size: 0.85rem; text-align: center; }
@@ -265,6 +276,10 @@
           <button class="help-tip" data-help="Choose which Qdrant collections can be used during retrieval." type="button">?</button>
         </h4>
         <div id="rag-collections" class="muted"></div>
+        <label class="muted label-with-help debug-toggle">
+          <input id="debug-mode" type="checkbox" /> Debug: show what the RAG pipeline and the events calendar returned
+          <button class="help-tip" data-help="Adds a debug trace under each answer you ask for: the search query, every candidate chunk from each collection with its search and rerank scores, which chunks were chosen, each EventManager request with the occurrences it returned as they came, what each tool call gave the model, and the server's log lines for that chat. Only admins can turn this on; it is kept in this browser." type="button">?</button>
+        </label>
         </div>
         <p class="muted not-admin-only" hidden>The settings are kept by the admins. Your history and feedback are yours alone; admins can see them too.</p>
         <div class="row">

@@ -116,7 +116,7 @@ when one is configured; see [Login](docs/configuration.md#login)):
 | `GET`/`POST /login`, `POST /logout` | Login page (single sign-on button, local account) and logout |
 | `GET /auth/oidc/login`, `/auth/oidc/callback` | OpenID Connect single sign-on |
 | `GET /api/whoami` | Whether a login is required, who is logged in, and whether they're an admin |
-| `POST /api/chat` | Ask a question: `{"question", "history", "temporary_chat", "stream"}`; with `stream`, newline-delimited JSON `delta` events then `done` (or `error`), and a `tool` event (`{"type": "tool", "name", "text"}`) when the model looks something up, after which earlier `delta` text is dropped; every answer or error carries `timings` per stage |
+| `POST /api/chat` | Ask a question: `{"question", "history", "temporary_chat", "stream", "debug"}`; `debug` (admins only) adds a `debug` list of trace steps to the response or error; with `stream`, newline-delimited JSON `delta` events then `done` (or `error`), and a `tool` event (`{"type": "tool", "name", "text"}`) when the model looks something up, after which earlier `delta` text is dropped; every answer or error carries `timings` per stage |
 | `GET`/`PUT /api/settings` | Model, system prompt, tweaks, enabled collections (admins) |
 | `GET /api/rag/collections` | Configured and enabled collections (admins) |
 | `GET /api/models` | Models the LLM server offers, and the `LLM_MODEL` default (admins) |
