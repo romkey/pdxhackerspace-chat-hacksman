@@ -3,6 +3,7 @@
 create_app() builds it from Settings; nothing here reads the environment.
 """
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -15,11 +16,11 @@ from pathlib import Path
 from time import perf_counter
 
 # Any: feed payloads and chat metrics are untyped JSON.
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import (
     HTMLResponse,
@@ -35,6 +36,7 @@ from chat_hacksman.auth import (
     SESSION_COOKIE,
     OidcClient,
     OidcError,
+    Viewer,
     hash_token,
     local_login_valid,
     login_page,
@@ -74,6 +76,7 @@ from chat_hacksman.models import (
     UnansweredGroup,
     UnansweredQuestion,
     UnansweredReport,
+    UserSummary,
     WhoAmIResponse,
 )
 from chat_hacksman.rag import RagService
@@ -90,6 +93,8 @@ STATIC_DIR = Path(__file__).parent / "static"
 PUBLIC_PATHS = frozenset(
     {"/health", "/healthz", "/login", "/logout", "/auth/oidc/login", "/auth/oidc/callback"}
 )
+# Added to a streamed answer saved after the browser went away.
+INTERRUPTED_NOTE = "\n\n_(The browser disconnected before the answer finished.)_"
 
 
 @dataclass(slots=True)
@@ -418,8 +423,13 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
     )
     if not config.login_required:
         logger.warning(
-            "No login is configured, so anyone who can reach the app can use it; set "
-            "LOCAL_LOGIN_USERNAME and LOCAL_LOGIN_PASSWORD, or OIDC_ISSUER and OIDC_CLIENT_ID"
+            "No login is configured, so anyone who can reach the app can use it, as an "
+            "admin; set LOCAL_LOGIN_USERNAME and LOCAL_LOGIN_PASSWORD, or OIDC_ISSUER and "
+            "OIDC_CLIENT_ID"
+        )
+    if oidc is not None and not config.oidc_admin_group:
+        logger.warning(
+            "OIDC_ADMIN_GROUP is unset, so nobody who logs in by single sign-on is an admin"
         )
 
     app = FastAPI(title="Chat Hacksman", version=__version__)
@@ -436,9 +446,36 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         allowed = set(config.rag_collections)
         return [collection for collection in enabled if collection in allowed]
 
-    def current_user(request: Request) -> str | None:
+    def current_viewer(request: Request) -> Viewer | None:
+        """Who is logged in; with no login configured, an anonymous admin."""
+        if not config.login_required:
+            return Viewer(username=None, is_admin=True)
         token = request.cookies.get(SESSION_COOKIE)
         return storage.get_login_session(hash_token(token)) if token else None
+
+    def viewer(request: Request) -> Viewer:
+        """A dependency: who is making this request (the middleware has
+        already turned away anyone not logged in)."""
+        found = current_viewer(request)
+        if found is None:
+            raise HTTPException(status_code=401, detail="Not logged in")
+        return found
+
+    def admin(request: Request) -> Viewer:
+        """A dependency for admin-only endpoints."""
+        found = viewer(request)
+        if not found.is_admin:
+            raise HTTPException(status_code=403, detail="Admins only")
+        return found
+
+    def own_rows(who: Viewer, user: str | None = None) -> str | None:
+        """Whose rows to read or delete: an admin's choice (None is
+        everyone's), and always a non-admin's own."""
+        if who.is_admin:
+            return user
+        if user is not None and user != who.username:
+            raise HTTPException(status_code=403, detail="Admins only")
+        return who.username
 
     def render_login(
         next_path: str, error: str | None = None, status_code: int = 200, local_open: bool = False
@@ -452,12 +489,15 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         )
         return HTMLResponse(page, status_code=status_code)
 
-    def logged_in(request: Request, username: str, next_path: str) -> Response:
+    def logged_in(request: Request, username: str, next_path: str, is_admin: bool) -> Response:
         """A redirect to next_path that sets a new session cookie."""
         token = new_session_token()
         max_age = config.session_days * 86400
         storage.create_login_session(
-            hash_token(token), username, datetime.now(UTC) + timedelta(seconds=max_age)
+            hash_token(token),
+            username,
+            datetime.now(UTC) + timedelta(seconds=max_age),
+            is_admin=is_admin,
         )
         response = RedirectResponse(next_path, status_code=303)
         response.set_cookie(
@@ -478,7 +518,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             return await call_next(request)
         if request.url.path in PUBLIC_PATHS or request.method == "OPTIONS":
             return await call_next(request)
-        if current_user(request) is not None:
+        if current_viewer(request) is not None:
             return await call_next(request)
         if request.url.path.startswith("/api/"):
             return JSONResponse({"detail": "Not logged in"}, status_code=401)
@@ -488,7 +528,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
     @app.get("/login", response_model=None)
     async def get_login(request: Request, next: str | None = None) -> Response:
         next_path = safe_next(next)
-        if not config.login_required or current_user(request) is not None:
+        if not config.login_required or current_viewer(request) is not None:
             return RedirectResponse(next_path, status_code=303)
         return render_login(next_path)
 
@@ -506,7 +546,8 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             logger.warning("Failed local login client_ip=%s", _client_ip_from_request(request))
             return render_login(next_path, "Wrong username or password.", 401, local_open=True)
         logger.info("Local login succeeded")
-        return logged_in(request, username, next_path)
+        # The one local account is the operator's: always an admin.
+        return logged_in(request, username, next_path, is_admin=True)
 
     @app.get("/auth/oidc/login", response_model=None)
     async def oidc_login(request: Request, next: str | None = None) -> Response:
@@ -537,13 +578,14 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             logger.warning("OIDC provider refused the login: %s %s", error, error_description)
             return render_login("/", "The single sign-on provider refused the login.", 401)
         try:
-            username, next_path = await oidc.finish(state, code)
+            user = await oidc.finish(state, code, config.oidc_groups_claim)
         except OidcError as exc:
             logger.warning("OIDC login failed: %s", exc)
             # The reason goes to the log only, not to the browser.
             return render_login("/", "Single sign-on failed; try again.", 401)
-        logger.info("OIDC login succeeded")
-        return logged_in(request, username, next_path)
+        is_admin = config.oidc_admin_group is not None and config.oidc_admin_group in user.groups
+        logger.info("OIDC login succeeded admin=%s", is_admin)
+        return logged_in(request, user.username, user.next_path, is_admin)
 
     @app.post("/logout", response_model=None)
     async def logout(request: Request) -> Response:
@@ -555,8 +597,10 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         return response
 
     @app.get("/api/whoami", response_model=WhoAmIResponse)
-    async def whoami(request: Request) -> WhoAmIResponse:
-        return WhoAmIResponse(login_required=config.login_required, username=current_user(request))
+    async def whoami(who: Annotated[Viewer, Depends(viewer)]) -> WhoAmIResponse:
+        return WhoAmIResponse(
+            login_required=config.login_required, username=who.username, is_admin=who.is_admin
+        )
 
     index_html = _index_html()
 
@@ -576,7 +620,9 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
     async def get_meta() -> MetaResponse:
         return MetaResponse(app_name="Chat Hacksman", version=__version__, repo_url=config.repo_url)
 
-    @app.get("/api/settings", response_model=AppSettings)
+    # The settings, model list, collections, timing reset and reports are
+    # admins' only; the chat itself uses the saved settings for everyone.
+    @app.get("/api/settings", response_model=AppSettings, dependencies=[Depends(admin)])
     async def get_settings() -> AppSettings:
         settings = storage.get_settings()
         if not settings.enabled_rag_collections and config.rag_collections:
@@ -585,7 +631,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             storage.save_settings(settings)
         return settings
 
-    @app.put("/api/settings", response_model=AppSettings)
+    @app.put("/api/settings", response_model=AppSettings, dependencies=[Depends(admin)])
     async def put_settings(update: SettingsUpdate) -> AppSettings:
         settings = AppSettings.model_validate(update.model_dump())
         settings.enabled_rag_collections = available_collections(settings.enabled_rag_collections)
@@ -623,7 +669,9 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             url=url, available=available, last_changed_at=last_changed_at, last_checked_at=now
         )
 
-    @app.get("/api/rag/collections", response_model=RagCollectionsResponse)
+    @app.get(
+        "/api/rag/collections", response_model=RagCollectionsResponse, dependencies=[Depends(admin)]
+    )
     async def get_rag_collections() -> RagCollectionsResponse:
         settings = storage.get_settings()
         return RagCollectionsResponse(
@@ -631,7 +679,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             enabled_collections=available_collections(settings.enabled_rag_collections),
         )
 
-    @app.get("/api/models", response_model=ModelsResponse)
+    @app.get("/api/models", response_model=ModelsResponse, dependencies=[Depends(admin)])
     async def get_models() -> ModelsResponse:
         try:
             models = await svc.llm.list_models()
@@ -670,16 +718,33 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         return storage.get_occurrences(limit=limit)
 
     @app.get("/api/history")
-    async def get_history(limit: int = Query(default=50, ge=1, le=500)) -> list[HistoryRecord]:
-        return storage.get_history(limit=limit)
+    async def get_history(
+        who: Annotated[Viewer, Depends(viewer)],
+        limit: int = Query(default=50, ge=1, le=500),
+        user: str | None = None,
+    ) -> list[HistoryRecord]:
+        """Your own chats; an admin sees everyone's, or one user's."""
+        return storage.get_history(limit=limit, username=own_rows(who, user))
 
     @app.get("/api/feedback")
-    async def get_feedback(limit: int = Query(default=50, ge=1, le=500)) -> list[FeedbackRecord]:
-        return storage.get_feedback(limit=limit)
+    async def get_feedback(
+        who: Annotated[Viewer, Depends(viewer)],
+        limit: int = Query(default=50, ge=1, le=500),
+        user: str | None = None,
+    ) -> list[FeedbackRecord]:
+        """Your own feedback; an admin sees everyone's, or one user's."""
+        return storage.get_feedback(limit=limit, username=own_rows(who, user))
 
     @app.post("/api/feedback")
-    async def post_feedback(request: FeedbackCreateRequest) -> dict[str, int]:
-        feedback_id = storage.append_feedback(request)
+    async def post_feedback(
+        request: FeedbackCreateRequest, who: Annotated[Viewer, Depends(viewer)]
+    ) -> dict[str, int]:
+        if request.history_id is not None:
+            exists, owner = storage.history_owner(request.history_id)
+            # Someone else's chat is treated as missing, so ids can't be probed.
+            if not exists or (not who.is_admin and owner != who.username):
+                raise HTTPException(status_code=404, detail="No such chat")
+        feedback_id = storage.append_feedback(request, username=who.username)
         logger.info(
             "Recorded feedback id=%s rating=%s history_id=%s",
             feedback_id,
@@ -689,23 +754,36 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         return {"id": feedback_id}
 
     @app.delete("/api/history")
-    async def delete_history() -> dict[str, int]:
-        deleted_rows = storage.clear_history()
-        logger.info("Cleared chat history rows=%d", deleted_rows)
+    async def delete_history(
+        who: Annotated[Viewer, Depends(viewer)],
+        everyone: bool = Query(default=False, alias="all"),
+    ) -> dict[str, int]:
+        """Deletes your own chats; an admin with all=true deletes everyone's.
+        With no login, your own are the chats saved without a username."""
+        if everyone and not who.is_admin:
+            raise HTTPException(status_code=403, detail="Admins only")
+        deleted_rows = storage.clear_history(username=who.username, everyone=everyone)
+        logger.info("Cleared chat history all=%s rows=%d", everyone, deleted_rows)
         return {"deleted_rows": deleted_rows}
 
     @app.delete("/api/history/latest")
-    async def delete_latest_history() -> dict[str, int]:
-        deleted_rows = storage.delete_latest_history()
+    async def delete_latest_history(who: Annotated[Viewer, Depends(viewer)]) -> dict[str, int]:
+        """Deletes your own newest chat."""
+        deleted_rows = storage.delete_latest_history(username=who.username)
         logger.info("Deleted most recent history row count=%d", deleted_rows)
         return {"deleted_rows": deleted_rows}
+
+    @app.get("/api/users", response_model=list[UserSummary], dependencies=[Depends(admin)])
+    async def get_users() -> list[UserSummary]:
+        """Everyone who has logged in or chatted, with their counts."""
+        return storage.list_users()
 
     @app.get("/api/timings", response_model=TimingStatsResponse)
     async def get_timings() -> TimingStatsResponse:
         """Average time per chat stage since the tally began (or was reset)."""
         return storage.get_timing_stats()
 
-    @app.delete("/api/timings", response_model=TimingStatsResponse)
+    @app.delete("/api/timings", response_model=TimingStatsResponse, dependencies=[Depends(admin)])
     async def delete_timings() -> TimingStatsResponse:
         """Start the tally again; saved chats keep their own timings."""
         storage.reset_timing_stats()
@@ -732,7 +810,9 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             "timing_stats": storage.get_timing_stats().model_dump(mode="json"),
         }
 
-    @app.get("/api/reports/unanswered", response_model=UnansweredReport)
+    @app.get(
+        "/api/reports/unanswered", response_model=UnansweredReport, dependencies=[Depends(admin)]
+    )
     async def get_unanswered_report(days: int = Query(default=7, ge=1, le=365)) -> UnansweredReport:
         """Questions not answered from sources, grouped by the first topic of
         what was found: the to-do list for the wiki."""
@@ -750,7 +830,11 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             groups=[UnansweredGroup(topic=topic, questions=items) for topic, items in ordered],
         )
 
-    @app.get("/api/reports/negative-feedback", response_model=NegativeFeedbackReport)
+    @app.get(
+        "/api/reports/negative-feedback",
+        response_model=NegativeFeedbackReport,
+        dependencies=[Depends(admin)],
+    )
     async def get_negative_feedback_report(
         days: int = Query(default=7, ge=1, le=365),
     ) -> NegativeFeedbackReport:
@@ -827,6 +911,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         prepared: Prepared,
         answer: str,
         llm_result: LlmResult | None,
+        username: str | None,
     ) -> ChatResponse:
         """Step 6 and the log: check citations, then record the chat and its
         timings. The timings stop before the database writes, so a saved
@@ -852,7 +937,6 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         response.timing_stats = storage.get_timing_stats()
         if not request.temporary_chat:
             context = prepared.context
-            # No identity of any kind is stored with a chat.
             response.history_id = (
                 storage.append_history(
                     provider="openai",
@@ -867,6 +951,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                     topics=_topics(context),
                     answered=response.answered,
                     timings=response.timings,
+                    username=username,
                 )
                 or None
             )
@@ -922,7 +1007,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         )
 
     async def stream_chat(
-        request: ChatRequest, settings: AppSettings, prepared: Prepared
+        request: ChatRequest, settings: AppSettings, prepared: Prepared, username: str | None
     ) -> AsyncIterator[bytes]:
         def line(event: dict[str, Any]) -> bytes:
             return (json.dumps(event) + "\n").encode()
@@ -948,16 +1033,27 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             logger.warning("Streamed chat failed: %s", exc)
             yield line({"type": "error", **failure(prepared.timer, str(exc))})
             return
-        response = finish(request, settings, prepared, "".join(state.parts), state.result)
+        except asyncio.CancelledError, GeneratorExit:
+            # The browser went away mid-answer (closed, reloaded): save the
+            # question and what was said so far, so the chat isn't lost from
+            # history. The answer may be empty: the text before a tool call
+            # is dropped while the tool runs.
+            answer = ("".join(state.parts) + INTERRUPTED_NOTE).strip()
+            logger.info("Browser disconnected mid-answer; saving the chat as interrupted")
+            finish(request, settings, prepared, answer, state.result, username)
+            raise
+        response = finish(request, settings, prepared, "".join(state.parts), state.result, username)
         yield line({"type": "done", **response.model_dump(mode="json")})
 
     @app.post("/api/chat", response_model=ChatResponse)
-    async def post_chat(request: ChatRequest) -> Response:
+    async def post_chat(request: ChatRequest, who: Annotated[Viewer, Depends(viewer)]) -> Response:
         settings = storage.get_settings()
         prepared = await prepare(request, settings)
         if not prepared.context and prepared.tools is None:
             # Nothing to answer from: say so and give next steps, without the model.
-            response = finish(request, settings, prepared, config.no_answer_message, None)
+            response = finish(
+                request, settings, prepared, config.no_answer_message, None, who.username
+            )
             if request.stream:
                 done = {"type": "done", **response.model_dump(mode="json")}
                 return StreamingResponse(
@@ -966,7 +1062,8 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             return Response(response.model_dump_json(), media_type="application/json")
         if request.stream:
             return StreamingResponse(
-                stream_chat(request, settings, prepared), media_type="application/x-ndjson"
+                stream_chat(request, settings, prepared, who.username),
+                media_type="application/x-ndjson",
             )
         try:
             with prepared.timer.stage(LLM):
@@ -982,7 +1079,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         except LlmError as exc:
             logger.warning("Chat failed: %s", exc)
             return JSONResponse(failure(prepared.timer, str(exc)), status_code=502)
-        response = finish(request, settings, prepared, llm_result.answer, llm_result)
+        response = finish(request, settings, prepared, llm_result.answer, llm_result, who.username)
         return Response(response.model_dump_json(), media_type="application/json")
 
     return app

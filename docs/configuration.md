@@ -26,6 +26,21 @@ is logged). Sessions are stored in the database (a hash of the cookie), so
 restarts don't log anyone out. `BASIC_AUTH_USERNAME` and
 `BASIC_AUTH_PASSWORD` are no longer used; setting either stops the app.
 
+Each chat and each piece of feedback is saved with the username of whoever
+made it. Everyone sees only their own history and feedback. Admins also
+see everyone's, the Users tab (everyone who has logged in or chatted, with
+counts), the settings panel and the reports; only they can change the
+settings. Who is an admin:
+
+- the local account, always (it's the operator's);
+- someone who logs in by single sign-on and is in `OIDC_ADMIN_GROUP`;
+- everyone, when no login is configured (there's no one to tell apart).
+
+Admin is decided at login, so a group change takes effect at the next
+login. Upgrading to the version with usernames ends existing sessions so
+everyone gets their role; chats and feedback saved before it have no
+username, and only admins see them.
+
 | Variable | Default | Meaning |
 |----------|---------|---------|
 | `LOCAL_LOGIN_USERNAME` | unset | With `LOCAL_LOGIN_PASSWORD`, the one local account. Set both or neither |
@@ -36,6 +51,8 @@ restarts don't log anyone out. `BASIC_AUTH_USERNAME` and
 | `OIDC_SCOPES` | `openid profile email` | Scopes asked for; must include `openid` |
 | `OIDC_REDIRECT_URI` | built from the request | The callback URL registered with the provider, `https://<this app>/auth/oidc/callback`. Set it behind a proxy that doesn't pass the original host and scheme |
 | `OIDC_LOGIN_LABEL` | `Login via Authentik` | The single sign-on button's text. With both logins on, the local one is under a "Local login" disclosure below it |
+| `OIDC_ADMIN_GROUP` | unset | Members of this group are admins. Unset: nobody who logs in by single sign-on is (a warning is logged). Authentik puts group names in the ID token's `groups` claim with the `profile` scope |
+| `OIDC_GROUPS_CLAIM` | `groups` | The ID token claim that lists the user's groups (a list of names, or one name) |
 | `SESSION_DAYS` | `30` | Days a login lasts |
 
 ## Topics feed

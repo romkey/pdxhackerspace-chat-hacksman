@@ -115,18 +115,19 @@ when one is configured; see [Login](docs/configuration.md#login)):
 | `GET /`, `/static/...` | The UI |
 | `GET`/`POST /login`, `POST /logout` | Login page (single sign-on button, local account) and logout |
 | `GET /auth/oidc/login`, `/auth/oidc/callback` | OpenID Connect single sign-on |
-| `GET /api/whoami` | Whether a login is required, and who is logged in |
+| `GET /api/whoami` | Whether a login is required, who is logged in, and whether they're an admin |
 | `POST /api/chat` | Ask a question: `{"question", "history", "temporary_chat", "stream"}`; with `stream`, newline-delimited JSON `delta` events then `done` (or `error`), and a `tool` event (`{"type": "tool", "name", "text"}`) when the model looks something up, after which earlier `delta` text is dropped; every answer or error carries `timings` per stage |
-| `GET`/`PUT /api/settings` | Model, system prompt, tweaks, enabled collections |
-| `GET /api/rag/collections` | Configured and enabled collections |
-| `GET /api/models` | Models the LLM server offers, and the `LLM_MODEL` default |
+| `GET`/`PUT /api/settings` | Model, system prompt, tweaks, enabled collections (admins) |
+| `GET /api/rag/collections` | Configured and enabled collections (admins) |
+| `GET /api/models` | Models the LLM server offers, and the `LLM_MODEL` default (admins) |
 | `GET /api/llm/status` | Whether the LLM server is up, and since when |
 | `GET /api/topics`, `/api/events`, `/api/occurrences` | The topics feed and stored events |
-| `GET`/`DELETE /api/history`, `DELETE /api/history/latest` | Chat history |
-| `GET`/`POST /api/feedback` | Thumbs up/down with notes |
-| `GET /api/reports/unanswered?days=7` | Questions not answered from sources, grouped by topic |
-| `GET /api/reports/negative-feedback?days=7` | Thumbs-down answers with their source documents |
-| `GET`/`DELETE /api/timings` | Average time per chat stage (kept in the database); reset them |
+| `GET`/`DELETE /api/history`, `DELETE /api/history/latest` | Your chat history. Admins see everyone's (`?user=` for one person's) and can delete everyone's (`DELETE ?all=true`) |
+| `GET`/`POST /api/feedback` | Thumbs up/down with notes: your own; admins see everyone's (`?user=`) |
+| `GET /api/users` | Everyone who has logged in or chatted, with chat and feedback counts (admins) |
+| `GET /api/reports/unanswered?days=7` | Questions not answered from sources, grouped by topic (admins) |
+| `GET /api/reports/negative-feedback?days=7` | Thumbs-down answers with their source documents (admins) |
+| `GET`/`DELETE /api/timings` | Average time per chat stage (kept in the database); reset them (admins) |
 | `GET /api/meta` | Name, version, repo link |
 
 The UI offers the standard sampling options: `temperature`, `top_p`,

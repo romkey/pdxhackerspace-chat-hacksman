@@ -48,6 +48,7 @@ REMOVED_VARIABLES: dict[str, str] = {
 
 DEFAULT_OIDC_LOGIN_LABEL = "Login via Authentik"
 DEFAULT_OIDC_SCOPES = "openid profile email"
+DEFAULT_OIDC_GROUPS_CLAIM = "groups"
 
 DEFAULT_COLLECTIONS: tuple[str, ...] = ("hs_member", "hs_catalog")
 
@@ -334,6 +335,11 @@ class Settings:
     # Unset: built from the request, /auth/oidc/callback on this app.
     oidc_redirect_uri: str | None = None
     oidc_login_label: str = DEFAULT_OIDC_LOGIN_LABEL
+    # Members of this group (in the ID token's groups claim) are admins:
+    # they see everyone's history and feedback and change the settings.
+    # Unset: nobody who logs in by single sign-on is an admin.
+    oidc_admin_group: str | None = None
+    oidc_groups_claim: str = DEFAULT_OIDC_GROUPS_CLAIM
     session_days: int = 30
     sentry_dsn: str | None = None
 
@@ -470,6 +476,8 @@ class Settings:
             oidc_scopes=env.get("OIDC_SCOPES", "").strip() or cls.oidc_scopes,
             oidc_redirect_uri=_optional_url(env, "OIDC_REDIRECT_URI"),
             oidc_login_label=env.get("OIDC_LOGIN_LABEL", "").strip() or cls.oidc_login_label,
+            oidc_admin_group=_optional(env, "OIDC_ADMIN_GROUP"),
+            oidc_groups_claim=(env.get("OIDC_GROUPS_CLAIM", "").strip() or cls.oidc_groups_claim),
             session_days=_int(env, "SESSION_DAYS", cls.session_days, minimum=1),
             sentry_dsn=_optional(env, "SENTRY_DSN"),
         )

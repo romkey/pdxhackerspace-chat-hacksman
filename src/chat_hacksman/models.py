@@ -58,6 +58,22 @@ class MetaResponse(BaseModel):
 class WhoAmIResponse(BaseModel):
     login_required: bool
     username: str | None = None
+    # Admins see everyone's history and feedback and change the settings.
+    is_admin: bool = False
+
+
+class UserSummary(BaseModel):
+    """Someone who has logged in or chatted, for admins."""
+
+    username: str
+    is_admin: bool = False
+    # None for someone who chatted before logins were recorded.
+    first_login_at: datetime | None = None
+    last_login_at: datetime | None = None
+    chats: int = 0
+    last_chat_at: datetime | None = None
+    feedback_up: int = 0
+    feedback_down: int = 0
 
 
 class EventRecord(BaseModel):
@@ -156,6 +172,9 @@ class ChatResponse(BaseModel):
 class HistoryRecord(BaseModel):
     id: int
     created_at: datetime
+    # Who asked; None for chats saved before usernames were recorded, or
+    # with no login configured.
+    username: str | None = None
     prompt_id: int | None = None
     provider: str
     model: str
@@ -186,6 +205,9 @@ class FeedbackCreateRequest(BaseModel):
 class FeedbackRecord(BaseModel):
     id: int
     created_at: datetime
+    # Who rated it; None for feedback saved before usernames were recorded,
+    # or with no login configured.
+    username: str | None = None
     rating: Literal["up", "down"]
     text: str
     history_id: int | None
