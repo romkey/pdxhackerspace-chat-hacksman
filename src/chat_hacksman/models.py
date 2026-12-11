@@ -60,6 +60,8 @@ class WhoAmIResponse(BaseModel):
     username: str | None = None
     # Admins see everyone's history and feedback and change the settings.
     is_admin: bool = False
+    # An admin who dropped their privileges until they log out.
+    admin_dropped: bool = False
 
 
 class UserSummary(BaseModel):

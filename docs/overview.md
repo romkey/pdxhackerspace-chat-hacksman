@@ -57,6 +57,8 @@ an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
   (the local account, `OIDC_ADMIN_GROUP` members) see everyone's and the users list
   and own the settings. Enforced in the endpoints (`viewer`/`admin` dependencies in
   `server.py`); the UI only hides what the server would refuse.
+  An admin can drop admin for one session (`login_sessions.admin_dropped`);
+  `Viewer.is_admin` is then False until they log in again.
 - Debug traces (admins only, a checkbox in the settings panel): `debug.py` keeps
   one chat's trace in a context variable that the RAG pipeline, the events client
   and tool, and a log handler add to; it comes back as `debug` with the answer.
