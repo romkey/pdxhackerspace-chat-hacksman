@@ -86,7 +86,11 @@ def _start_sso(client: Any, provider: FakeProvider, next_path: str = "/") -> str
 def test_no_login_configured_leaves_the_app_open(make_client: MakeClient) -> None:
     with make_client() as client:
         assert client.get("/api/settings").status_code == 200
-        assert client.get("/api/whoami").json() == {"login_required": False, "username": None}
+        assert client.get("/api/whoami").json() == {
+            "login_required": False,
+            "username": None,
+            "is_admin": True,
+        }
         response = client.get("/login", follow_redirects=False)
         assert response.status_code == 303
         assert response.headers["location"] == "/"
@@ -122,7 +126,11 @@ def test_local_login_protects_routes(make_client: MakeClient) -> None:
         assert "httponly" in ok.headers["set-cookie"].lower()
         assert client.get("/api/settings").status_code == 200
         assert client.get("/").status_code == 200
-        assert client.get("/api/whoami").json() == {"login_required": True, "username": "alice"}
+        assert client.get("/api/whoami").json() == {
+            "login_required": True,
+            "username": "alice",
+            "is_admin": True,
+        }
 
         logout = client.post("/logout", follow_redirects=False)
         assert logout.status_code == 303

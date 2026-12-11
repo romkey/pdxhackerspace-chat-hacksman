@@ -42,7 +42,13 @@ const fields = {
   ragCollections: el("rag-collections"),
   conversation: el("conversation"),
   temporaryChat: el("temporary-chat"),
+  users: el("users"),
+  historyUser: el("history-user"),
+  feedbackUser: el("feedback-user"),
 };
+// From /api/whoami. Admins change the settings and see everyone's history,
+// feedback and the users list; the server enforces this, the page follows it.
+let isAdmin = false;
 let availableRagCollections = [];
 let availableModels = [];
 let defaultModel = "";
@@ -734,7 +740,7 @@ async function loadTopics() {
 }
 
 async function loadHistory() {
-  const response = await fetch("/api/history?limit=30");
+  const response = await fetch(listUrl("/api/history", 30, fields.historyUser));
   if (!response.ok) {
     fields.history.textContent = "Unable to load history.";
     return;
@@ -752,7 +758,7 @@ async function loadHistory() {
     const meta = document.createElement("div");
     meta.className = "history-meta";
     const promptPart = item.prompt_id ? ` | prompt #${item.prompt_id}` : "";
-    meta.textContent = `${item.created_at} | ${item.model}${promptPart}`;
+    meta.textContent = `${item.created_at}${userPart(item)} | ${item.model}${promptPart}`;
     wrapper.appendChild(meta);
 
     const qa = document.createElement("pre");
@@ -860,7 +866,7 @@ async function loadFeedback() {
   if (!fields.feedbackList) {
     return;
   }
-  const response = await fetch("/api/feedback?limit=50");
+  const response = await fetch(listUrl("/api/feedback", 50, fields.feedbackUser));
   if (!response.ok) {
     fields.feedbackList.textContent = "Unable to load feedback.";
     return;
@@ -880,7 +886,7 @@ async function loadFeedback() {
     meta.className = "history-meta";
     const rating = item.rating === "up" ? "👍" : "👎";
     const linkPart = item.history_id ? ` | history_id=${item.history_id}` : "";
-    meta.textContent = `${item.created_at} | ${rating} ${item.model}${linkPart}`;
+    meta.textContent = `${item.created_at}${userPart(item)} | ${rating} ${item.model}${linkPart}`;
     wrapper.appendChild(meta);
 
     const qa = document.createElement("pre");
@@ -893,11 +899,16 @@ async function loadFeedback() {
   });
 }
 
-async function clearHistory() {
-  if (!window.confirm("Clear all saved chat history? This cannot be undone.")) {
+async function clearHistory(everyone) {
+  const question = everyone
+    ? "Clear EVERYONE's saved chat history? This cannot be undone."
+    : "Clear your saved chat history? This cannot be undone.";
+  if (!window.confirm(question)) {
     return;
   }
-  const response = await fetch("/api/history", { method: "DELETE" });
+  const response = await fetch(everyone ? "/api/history?all=true" : "/api/history", {
+    method: "DELETE",
+  });
   if (!response.ok) {
     throw new Error(await response.text());
   }
@@ -906,6 +917,127 @@ async function clearHistory() {
   renderPerformanceChart();
   await loadHistory();
   showStatus(`History cleared (${data.deleted_rows ?? 0} records).`);
+  if (isAdmin) {
+    await loadUsers();
+  }
+}
+
+// The list URL for history or feedback: an admin's choice of user, if any.
+function listUrl(path, limit, select) {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (isAdmin && select && select.value) {
+    params.set("user", select.value);
+  }
+  return `${path}?${params}`;
+}
+
+// Who a history or feedback row belongs to, for admins, who see everyone's.
+function userPart(item) {
+  if (!isAdmin) {
+    return "";
+  }
+  return ` | ${item.username ?? "(no user recorded)"}`;
+}
+
+function applyRole() {
+  document.querySelectorAll(".admin-only").forEach((node) => {
+    node.hidden = !isAdmin;
+  });
+  document.querySelectorAll(".not-admin-only").forEach((node) => {
+    node.hidden = isAdmin;
+  });
+}
+
+function fillUserSelect(select, users, everyoneLabel) {
+  if (!select) {
+    return;
+  }
+  const chosen = select.value;
+  select.innerHTML = "";
+  const everyone = document.createElement("option");
+  everyone.value = "";
+  everyone.textContent = everyoneLabel;
+  select.appendChild(everyone);
+  users.forEach((user) => {
+    const option = document.createElement("option");
+    option.value = user.username;
+    option.textContent = user.username;
+    select.appendChild(option);
+  });
+  select.value = users.some((user) => user.username === chosen) ? chosen : "";
+}
+
+function formatWhen(iso) {
+  return iso ? `${new Date(iso).toLocaleString()} (${formatRelativeTime(iso)})` : "never";
+}
+
+async function loadUsers() {
+  if (!isAdmin || !fields.users) {
+    return;
+  }
+  const response = await fetch("/api/users");
+  if (!response.ok) {
+    fields.users.textContent = "Unable to load users.";
+    return;
+  }
+  const users = await response.json();
+  fillUserSelect(fields.historyUser, users, "Everyone's history");
+  fillUserSelect(fields.feedbackUser, users, "Everyone's feedback");
+  fields.users.innerHTML = "";
+  if (!users.length) {
+    fields.users.textContent = "Nobody has logged in yet.";
+    return;
+  }
+  const table = document.createElement("table");
+  table.className = "users-table";
+  const head = table.createTHead().insertRow();
+  ["User", "Last login", "Chats", "Last chat", "👍", "👎", ""].forEach((label) => {
+    const th = document.createElement("th");
+    th.textContent = label;
+    head.appendChild(th);
+  });
+  const body = table.createTBody();
+  users.forEach((user) => {
+    const row = body.insertRow();
+    const name = row.insertCell();
+    name.textContent = user.username;
+    if (user.is_admin) {
+      const badge = document.createElement("span");
+      badge.className = "admin-badge";
+      badge.textContent = "admin";
+      name.appendChild(badge);
+    }
+    row.insertCell().textContent = formatWhen(user.last_login_at);
+    const chats = row.insertCell();
+    chats.className = "num";
+    chats.textContent = String(user.chats);
+    row.insertCell().textContent = formatWhen(user.last_chat_at);
+    const up = row.insertCell();
+    up.className = "num";
+    up.textContent = String(user.feedback_up);
+    const down = row.insertCell();
+    down.className = "num";
+    down.textContent = String(user.feedback_down);
+    const actions = row.insertCell();
+    const showHistory = document.createElement("button");
+    showHistory.type = "button";
+    showHistory.textContent = "History";
+    showHistory.addEventListener("click", async () => {
+      fields.historyUser.value = user.username;
+      setActiveTab("history");
+      await loadHistory();
+    });
+    const showFeedback = document.createElement("button");
+    showFeedback.type = "button";
+    showFeedback.textContent = "Feedback";
+    showFeedback.addEventListener("click", async () => {
+      fields.feedbackUser.value = user.username;
+      setActiveTab("feedback");
+      await loadFeedback();
+    });
+    actions.append(showHistory, showFeedback);
+  });
+  fields.users.appendChild(table);
 }
 
 async function deleteLatestHistory() {
@@ -1109,7 +1241,7 @@ async function askQuestion() {
     showStatus("Enter a question first.");
     return;
   }
-  showStatus("Saving settings and searching...");
+  showStatus(isAdmin ? "Saving settings and searching..." : "Searching...");
   const history = historyPayload();
   const turn = { question, answer: "", sources: [], citations: [], pending: true };
   conversation.push(turn);
@@ -1117,7 +1249,11 @@ async function askQuestion() {
   fields.question.value = "";
   setResponseLoading(true);
   try {
-    await saveSettings();
+    // An admin's chat uses what's in the settings panel; everyone else's
+    // uses the saved settings.
+    if (isAdmin) {
+      await saveSettings();
+    }
 
     const response = await fetch("/api/chat", {
       method: "POST",
@@ -1184,6 +1320,9 @@ async function askQuestion() {
     );
     await loadHistory();
     await loadFeedback();
+    if (isAdmin) {
+      await loadUsers();
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     turn.pending = false;
@@ -1237,11 +1376,38 @@ bindClick("copy-diagnostics", async () => {
 
 bindClick("clear-history", async () => {
   try {
-    await clearHistory();
+    await clearHistory(false);
   } catch (err) {
     showStatus(`Clear history failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 });
+
+bindClick("clear-all-history", async () => {
+  try {
+    await clearHistory(true);
+  } catch (err) {
+    showStatus(`Clear history failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+});
+
+bindClick("refresh-users", async () => {
+  try {
+    await loadUsers();
+  } catch (err) {
+    showStatus(`Refresh users failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+});
+
+if (fields.historyUser) {
+  fields.historyUser.addEventListener("change", () => {
+    loadHistory().catch((err) => showStatus(`History load failed: ${err.message}`));
+  });
+}
+if (fields.feedbackUser) {
+  fields.feedbackUser.addEventListener("change", () => {
+    loadFeedback().catch((err) => showStatus(`Feedback load failed: ${err.message}`));
+  });
+}
 
 bindClick("delete-latest-history", async () => {
   try {
@@ -1376,6 +1542,8 @@ async function loadWhoAmI() {
       return;
     }
     const who = await response.json();
+    isAdmin = Boolean(who.is_admin);
+    applyRole();
     const status = el("login-status");
     const user = el("login-user");
     if (status && user && who.username) {
@@ -1424,8 +1592,11 @@ async function bootstrap() {
   } catch (err) {
     showStatus(`LLM server status unavailable: ${err instanceof Error ? err.message : String(err)}`);
   }
-  await loadRagCollections();
-  await loadSettings();
+  if (isAdmin) {
+    await loadRagCollections();
+    await loadSettings();
+    await loadUsers();
+  }
   await loadTopics();
   await loadHistory();
   await loadFeedback();

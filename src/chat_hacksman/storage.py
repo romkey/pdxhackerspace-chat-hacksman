@@ -8,6 +8,7 @@ from pathlib import Path
 # Any: feed records and stored snapshots are untyped JSON.
 from typing import Any, Literal
 
+from chat_hacksman.auth import Viewer
 from chat_hacksman.models import (
     AppSettings,
     EventRecord,
@@ -17,12 +18,13 @@ from chat_hacksman.models import (
     OccurrenceRecord,
     StageAverage,
     TimingStatsResponse,
+    UserSummary,
 )
 from chat_hacksman.timing import stage_sort_key
 
 # Bump when the schema changes, and migrate older databases in _init_db
 # (stored in SQLite's PRAGMA user_version).
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # DEFAULT_SYSTEM_PROMPT before 0.9.0; a saved copy of it is dropped so the
 # member bot's prompt takes over.
@@ -188,6 +190,17 @@ class Storage:
                 )
                 """
             )
+            # Everyone who has logged in; admin is as of their last login.
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    username TEXT PRIMARY KEY,
+                    is_admin INTEGER NOT NULL,
+                    first_login_at TEXT NOT NULL,
+                    last_login_at TEXT NOT NULL
+                )
+                """
+            )
             # Version 1 is the schema above, which older databases reach through
             # CREATE TABLE IF NOT EXISTS and _ensure_chat_history_prompt_id_column.
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
@@ -200,6 +213,8 @@ class Storage:
                 conn.execute(
                     "ALTER TABLE chat_history ADD COLUMN timings_json TEXT NOT NULL DEFAULT '{}'"
                 )
+            if version < 5:
+                self._migrate_to_usernames(conn)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION:d}")
 
     def _migrate_to_openai_chat(self, conn: sqlite3.Connection) -> None:
@@ -247,6 +262,22 @@ class Storage:
                 "UPDATE app_settings SET payload_json = ? WHERE id = 1", (json.dumps(payload),)
             )
 
+    def _migrate_to_usernames(self, conn: sqlite3.Connection) -> None:
+        """Version 5: chats and feedback record who made them, and sessions
+        whether they're an admin's. Existing sessions end, so everyone logs
+        in again and gets the right role; older chats and feedback have no
+        username, so only admins see them."""
+        _add_column(conn, "chat_history", "username", "TEXT")
+        _add_column(conn, "chat_feedback", "username", "TEXT")
+        _add_column(conn, "login_sessions", "is_admin", "INTEGER NOT NULL DEFAULT 0")
+        conn.execute("DELETE FROM login_sessions")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS chat_history_username ON chat_history (username, id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS chat_feedback_username ON chat_feedback (username, id)"
+        )
+
     def _ensure_chat_history_prompt_id_column(self, conn: sqlite3.Connection) -> None:
         columns = conn.execute("PRAGMA table_info(chat_history)").fetchall()
         names = {str(row["name"]) for row in columns}
@@ -272,24 +303,39 @@ class Storage:
         row_id = cursor.lastrowid
         return int(row_id) if row_id is not None else 0
 
-    def create_login_session(self, token_hash: str, username: str, expires_at: datetime) -> None:
-        now = datetime.now(UTC)
+    def create_login_session(
+        self, token_hash: str, username: str, expires_at: datetime, *, is_admin: bool = False
+    ) -> None:
+        """Starts a session, and records the login in users."""
+        now = datetime.now(UTC).isoformat()
         with self._connect() as conn:
-            conn.execute("DELETE FROM login_sessions WHERE expires_at <= ?", (now.isoformat(),))
+            conn.execute("DELETE FROM login_sessions WHERE expires_at <= ?", (now,))
             conn.execute(
-                "INSERT INTO login_sessions (token_hash, username, created_at, expires_at) "
-                "VALUES (?, ?, ?, ?)",
-                (token_hash, username, now.isoformat(), expires_at.isoformat()),
+                "INSERT INTO login_sessions "
+                "(token_hash, username, created_at, expires_at, is_admin) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (token_hash, username, now, expires_at.isoformat(), int(is_admin)),
+            )
+            conn.execute(
+                """
+                INSERT INTO users (username, is_admin, first_login_at, last_login_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (username) DO UPDATE SET
+                    is_admin = excluded.is_admin,
+                    last_login_at = excluded.last_login_at
+                """,
+                (username, int(is_admin), now, now),
             )
 
-    def get_login_session(self, token_hash: str) -> str | None:
-        """The username of an unexpired session, or None."""
+    def get_login_session(self, token_hash: str) -> Viewer | None:
+        """Who an unexpired session belongs to, or None."""
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT username FROM login_sessions WHERE token_hash = ? AND expires_at > ?",
+                "SELECT username, is_admin FROM login_sessions "
+                "WHERE token_hash = ? AND expires_at > ?",
                 (token_hash, datetime.now(UTC).isoformat()),
             ).fetchone()
-        return str(row["username"]) if row else None
+        return Viewer(str(row["username"]), bool(row["is_admin"])) if row else None
 
     def delete_login_session(self, token_hash: str) -> None:
         with self._connect() as conn:
@@ -395,6 +441,7 @@ class Storage:
         topics: list[str] | None = None,
         answered: bool | None = None,
         timings: dict[str, float] | None = None,
+        username: str | None = None,
     ) -> int:
         created_at = datetime.now(UTC).isoformat()
         with self._connect() as conn:
@@ -415,9 +462,10 @@ class Storage:
                     doc_ids_json,
                     topics_json,
                     answered,
-                    timings_json
+                    timings_json,
+                    username
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     created_at,
@@ -434,20 +482,24 @@ class Storage:
                     json.dumps(topics or []),
                     None if answered is None else int(answered),
                     json.dumps(timings or {}),
+                    username,
                 ),
             )
             conn.commit()
             row_id = cursor.lastrowid
             return int(row_id) if row_id is not None else 0
 
-    def get_history(self, *, limit: int = 100) -> list[HistoryRecord]:
+    def get_history(self, *, limit: int = 100, username: str | None = None) -> list[HistoryRecord]:
+        """The newest chats: everyone's, or only username's if given."""
         safe_limit = max(1, min(limit, 500))
+        where, params = _user_filter(username)
         with self._connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT
                     id,
                     created_at,
+                    username,
                     prompt_id,
                     provider,
                     model,
@@ -462,10 +514,11 @@ class Storage:
                     answered,
                     timings_json
                 FROM chat_history
+                {where}
                 ORDER BY id DESC
                 LIMIT ?
-                """,
-                (safe_limit,),
+                """,  # noqa: S608 - where is one of two fixed strings
+                (*params, safe_limit),
             ).fetchall()
 
         records: list[HistoryRecord] = []
@@ -474,6 +527,7 @@ class Storage:
                 HistoryRecord(
                     id=row["id"],
                     created_at=datetime.fromisoformat(row["created_at"]),
+                    username=row["username"],
                     prompt_id=row["prompt_id"],
                     provider=row["provider"],
                     model=row["model"],
@@ -605,29 +659,45 @@ class Storage:
             for row in rows
         ]
 
-    def clear_history(self) -> int:
+    def clear_history(self, *, username: str | None = None) -> int:
+        """Deletes everyone's chats, or only username's if given."""
+        where, params = _user_filter(username)
         with self._connect() as conn:
-            cursor = conn.execute("DELETE FROM chat_history")
+            cursor = conn.execute(f"DELETE FROM chat_history {where}", params)  # noqa: S608
             conn.commit()
             return int(cursor.rowcount or 0)
 
-    def delete_latest_history(self) -> int:
+    def delete_latest_history(self, *, username: str | None = None) -> int:
+        """Deletes the newest chat: anyone's, or username's if given."""
+        where, params = _user_filter(username)
         with self._connect() as conn:
             cursor = conn.execute(
-                """
+                f"""
                 DELETE FROM chat_history
                 WHERE id = (
                     SELECT id
                     FROM chat_history
+                    {where}
                     ORDER BY id DESC
                     LIMIT 1
                 )
-                """
+                """,  # noqa: S608 - where is one of two fixed strings
+                params,
             )
             conn.commit()
             return int(cursor.rowcount or 0)
 
-    def append_feedback(self, feedback: FeedbackCreateRequest) -> int:
+    def history_owner(self, history_id: int) -> tuple[bool, str | None]:
+        """Whether a chat exists, and who asked it."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT username FROM chat_history WHERE id = ?", (history_id,)
+            ).fetchone()
+        return (True, row["username"]) if row else (False, None)
+
+    def append_feedback(
+        self, feedback: FeedbackCreateRequest, *, username: str | None = None
+    ) -> int:
         created_at = datetime.now(UTC).isoformat()
         with self._connect() as conn:
             cursor = conn.execute(
@@ -640,9 +710,10 @@ class Storage:
                     question,
                     answer,
                     provider,
-                    model
+                    model,
+                    username
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     created_at,
@@ -653,20 +724,26 @@ class Storage:
                     feedback.answer.strip(),
                     feedback.provider.strip(),
                     feedback.model.strip(),
+                    username,
                 ),
             )
             conn.commit()
             row_id = cursor.lastrowid
             return int(row_id) if row_id is not None else 0
 
-    def get_feedback(self, *, limit: int = 100) -> list[FeedbackRecord]:
+    def get_feedback(
+        self, *, limit: int = 100, username: str | None = None
+    ) -> list[FeedbackRecord]:
+        """The newest feedback: everyone's, or only username's if given."""
         safe_limit = max(1, min(limit, 500))
+        where, params = _user_filter(username)
         with self._connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT
                     id,
                     created_at,
+                    username,
                     rating,
                     text,
                     history_id,
@@ -675,10 +752,11 @@ class Storage:
                     provider,
                     model
                 FROM chat_feedback
+                {where}
                 ORDER BY id DESC
                 LIMIT ?
-                """,
-                (safe_limit,),
+                """,  # noqa: S608 - where is one of two fixed strings
+                (*params, safe_limit),
             ).fetchall()
 
         records: list[FeedbackRecord] = []
@@ -688,6 +766,7 @@ class Storage:
                 FeedbackRecord(
                     id=row["id"],
                     created_at=datetime.fromisoformat(row["created_at"]),
+                    username=row["username"],
                     rating=rating,
                     text=row["text"],
                     history_id=row["history_id"],
@@ -698,6 +777,52 @@ class Storage:
                 )
             )
         return records
+
+    def list_users(self) -> list[UserSummary]:
+        """Everyone who has logged in or has saved chats or feedback, with
+        their counts; the most recently active first."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                WITH names AS (
+                    SELECT username FROM users
+                    UNION SELECT username FROM chat_history WHERE username IS NOT NULL
+                    UNION SELECT username FROM chat_feedback WHERE username IS NOT NULL
+                ),
+                chats AS (
+                    SELECT username, COUNT(*) AS chats, MAX(created_at) AS last_chat_at
+                    FROM chat_history WHERE username IS NOT NULL GROUP BY username
+                ),
+                ratings AS (
+                    SELECT username,
+                           SUM(rating = 'up') AS up,
+                           SUM(rating = 'down') AS down
+                    FROM chat_feedback WHERE username IS NOT NULL GROUP BY username
+                )
+                SELECT n.username, u.is_admin, u.first_login_at, u.last_login_at,
+                       COALESCE(c.chats, 0) AS chats, c.last_chat_at,
+                       COALESCE(r.up, 0) AS up, COALESCE(r.down, 0) AS down
+                FROM names n
+                LEFT JOIN users u ON u.username = n.username
+                LEFT JOIN chats c ON c.username = n.username
+                LEFT JOIN ratings r ON r.username = n.username
+                ORDER BY MAX(COALESCE(u.last_login_at, ''), COALESCE(c.last_chat_at, '')) DESC,
+                         n.username
+                """
+            ).fetchall()
+        return [
+            UserSummary(
+                username=row["username"],
+                is_admin=bool(row["is_admin"]),
+                first_login_at=_time(row["first_login_at"]),
+                last_login_at=_time(row["last_login_at"]),
+                chats=int(row["chats"]),
+                last_chat_at=_time(row["last_chat_at"]),
+                feedback_up=int(row["up"]),
+                feedback_down=int(row["down"]),
+            )
+            for row in rows
+        ]
 
     def upsert_events(self, events: list[dict[str, Any]]) -> int:
         if not events:
@@ -949,3 +1074,19 @@ class Storage:
                 )
             )
         return result
+
+
+def _user_filter(username: str | None) -> tuple[str, tuple[str, ...]]:
+    """A WHERE clause limiting rows to username's, or none for everyone's."""
+    return ("WHERE username = ?", (username,)) if username is not None else ("", ())
+
+
+def _add_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    """Adds a column unless the table has it (an older test database may)."""
+    names = {str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in names:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def _time(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None

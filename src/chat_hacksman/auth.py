@@ -33,6 +33,24 @@ class OidcError(Exception):
     """The provider couldn't be reached, or its answer can't be trusted."""
 
 
+@dataclass(frozen=True, slots=True)
+class Viewer:
+    """Who is making a request. username is None when no login is
+    configured; then everyone is an admin, since nobody could be otherwise."""
+
+    username: str | None
+    is_admin: bool
+
+
+@dataclass(frozen=True, slots=True)
+class OidcUser:
+    """Who logged in by single sign-on, and where to send them."""
+
+    username: str
+    groups: frozenset[str]
+    next_path: str
+
+
 def new_session_token() -> str:
     return secrets.token_urlsafe(32)
 
@@ -165,8 +183,8 @@ class OidcClient:
         endpoint = str(metadata["authorization_endpoint"])
         return f"{endpoint}{'&' if '?' in endpoint else '?'}{query}"
 
-    async def finish(self, state: str, code: str) -> tuple[str, str]:
-        """The username and the path to return to, for a callback's state and code."""
+    async def finish(self, state: str, code: str, groups_claim: str = "groups") -> OidcUser:
+        """Who logged in and the path to return to, for a callback's state and code."""
         self._drop_expired()
         login = self._pending.pop(state, None)
         if login is None:
@@ -199,7 +217,11 @@ class OidcClient:
             raise OidcError("the provider returned no ID token; is the openid scope set?")
         claims = _jwt_claims(id_token)
         self._check_claims(claims, str(metadata["issuer"]), login.nonce)
-        return username_from_claims(claims), login.next_path
+        return OidcUser(
+            username=username_from_claims(claims),
+            groups=groups_from_claims(claims, groups_claim),
+            next_path=login.next_path,
+        )
 
     def _check_claims(self, claims: dict[str, Any], issuer: str, nonce: str) -> None:
         if claims.get("iss") != issuer:
@@ -239,6 +261,16 @@ def _token_error(response: httpx.Response) -> str:
     text = f"{error}: {description}" if description else error
     hint = TOKEN_ERROR_HINTS.get(error)
     return f"{text} ({hint})" if hint else text
+
+
+def groups_from_claims(claims: dict[str, Any], claim: str) -> frozenset[str]:
+    """The group names in a claim: a list of names, or one name."""
+    value = claims.get(claim)
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list):
+        return frozenset()
+    return frozenset(item.strip() for item in value if isinstance(item, str) and item.strip())
 
 
 def username_from_claims(claims: dict[str, Any]) -> str:

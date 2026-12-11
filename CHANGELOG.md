@@ -7,6 +7,32 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+### Added
+
+- Admins. Members of `OIDC_ADMIN_GROUP` (from the ID token's groups claim,
+  `OIDC_GROUPS_CLAIM`), and the local account, are admins: they see
+  everyone's history and feedback (or one person's), a Users tab listing
+  everyone who has logged in or chatted with their chat and thumbs
+  up/down counts, the settings panel and the reports, and can clear
+  everyone's history. Everyone else sees and deletes only their own
+  history and feedback, can rate only their own chats, and can't read or
+  change the settings. With no login configured, everyone is an admin.
+
+### Changed
+
+- Chats and feedback are saved with the username of whoever made them.
+  Upgrading ends existing sessions, so everyone logs in again and gets
+  their role; older chats and feedback have no username and only admins
+  see them.
+- A member's chat no longer saves the settings panel first; only an
+  admin's does.
+
+### Fixed
+
+- A streamed answer was not saved to history if the browser went away
+  (closed, reloaded) before it finished. What was said so far is now
+  saved, marked as interrupted.
+
 ## [0.13.0] - 2026-12-10
 
 ### Fixed

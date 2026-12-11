@@ -51,9 +51,12 @@ an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
 - Nothing reads the environment except `Settings.from_env()`, called in `main()`.
 - Tests make no real network calls; fake httpx with `mock_http`.
 - Tier is enforced by what the bot can read (its collections and Qdrant key) and the
-  `tier` filter, never by the prompt alone. Chats are logged without identity.
+  `tier` filter, never by the prompt alone.
 - Login: one local account and/or OIDC single sign-on (Authentik); sessions in SQLite.
-  The username is never stored with chats.
+  Chats and feedback are saved with the username. Members see their own; admins
+  (the local account, `OIDC_ADMIN_GROUP` members) see everyone's and the users list
+  and own the settings. Enforced in the endpoints (`viewer`/`admin` dependencies in
+  `server.py`); the UI only hides what the server would refuse.
 - Event dates come from EventManager (the tool) when `EVENTS_API_URL` is set, never
   the index. Everything works without it.
 - A Slack channel is named only if Qdrant has it (the directory or a source's
