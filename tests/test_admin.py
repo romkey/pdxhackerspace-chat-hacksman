@@ -145,8 +145,13 @@ def test_members_see_only_their_own_history_and_feedback(
         assert [row["username"] for row in bob.get("/api/feedback").json()] == ["bob"]
         assert [row["username"] for row in alice.get("/api/feedback").json()] == ["carol", "bob"]
         assert alice.get("/api/feedback?user=carol").json()[0]["rating"] == "up"
+        # Only your own grade can be changed; to anyone else it doesn't exist.
+        carols = carol.get("/api/feedback").json()[0]["id"]
+        assert bob.put(f"/api/feedback/{carols}", json={"rating": "down"}).status_code == 404
+        assert carol.put(f"/api/feedback/{carols}", json={"rating": "up"}).status_code == 200
         # An admin can rate anyone's chat.
         assert alice.post("/api/feedback", json=rated).status_code == 200
+        assert alice.put(f"/api/feedback/{carols}", json={"rating": "up"}).status_code == 200
 
         users = {user["username"]: user for user in alice.get("/api/users").json()}
         assert set(users) == {"alice", "bob", "carol"}

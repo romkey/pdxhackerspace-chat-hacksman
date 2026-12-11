@@ -384,6 +384,23 @@ def test_feedback_endpoint_records_and_returns_feedback(
     assert rows[0]["text"] == "helpful response"
 
 
+def test_feedback_can_be_changed_in_place(make_client: MakeClient) -> None:
+    with make_client() as client:
+        feedback_id = client.post(
+            "/api/feedback", json={"rating": "up", "question": "q", "answer": "a"}
+        ).json()["id"]
+        changed = client.put(
+            f"/api/feedback/{feedback_id}", json={"rating": "down", "text": " stale hours "}
+        )
+        assert changed.json() == {"id": feedback_id}
+        assert client.put("/api/feedback/9999", json={"rating": "up"}).status_code == 404
+        rows = client.get("/api/feedback").json()
+    # Regrading changes the one row; it doesn't add another.
+    assert [(row["id"], row["rating"], row["text"]) for row in rows] == [
+        (feedback_id, "down", "stale hours")
+    ]
+
+
 def test_models_endpoint_lists_server_models(make_client: MakeClient, mock_http: MockHttp) -> None:
     seen: list[httpx.Request] = []
 

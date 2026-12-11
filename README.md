@@ -124,6 +124,7 @@ when one is configured; see [Login](docs/configuration.md#login)):
 | `GET /api/topics`, `/api/events`, `/api/occurrences` | The topics feed and stored events |
 | `GET`/`DELETE /api/history`, `DELETE /api/history/latest` | Your chat history. Admins see everyone's (`?user=` for one person's) and can delete everyone's (`DELETE ?all=true`) |
 | `GET`/`POST /api/feedback` | Thumbs up/down with notes: your own; admins see everyone's (`?user=`) |
+| `PUT /api/feedback/{id}` | Change a grade in place: your own; admins anyone's |
 | `GET /api/users` | Everyone who has logged in or chatted, with chat and feedback counts (admins) |
 | `GET /api/reports/unanswered?days=7` | Questions not answered from sources, grouped by topic (admins) |
 | `GET /api/reports/negative-feedback?days=7` | Thumbs-down answers with their source documents (admins) |

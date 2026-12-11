@@ -17,9 +17,19 @@ described by their git tags and commit messages.
   everyone's history. Everyone else sees and deletes only their own
   history and feedback, can rate only their own chats, and can't read or
   change the settings. With no login configured, everyone is an admin.
+- `PUT /api/feedback/{id}` changes a grade (rating and note) in place:
+  your own, or anyone's for an admin.
 
 ### Changed
 
+- The chat page looks like a chatbot: the conversation fills the panel,
+  your questions on the right and the answers on the left, with the
+  question box beneath it (Enter sends, Shift+Enter is a new line). Each
+  answer has its own thumbs up/down and note, so any answer in the
+  conversation can be graded or regraded at any time; regrading changes
+  the saved feedback instead of adding more. The topic buttons sit under
+  the question box, and the performance and diagnostics panels are folded
+  away under "Performance and diagnostics".
 - Chats and feedback are saved with the username of whoever made them.
   Upgrading ends existing sessions, so everyone logs in again and gets
   their role; older chats and feedback have no username and only admins

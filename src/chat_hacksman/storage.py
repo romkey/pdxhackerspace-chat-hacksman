@@ -732,6 +732,23 @@ class Storage:
             row_id = cursor.lastrowid
             return int(row_id) if row_id is not None else 0
 
+    def feedback_owner(self, feedback_id: int) -> tuple[bool, str | None]:
+        """Whether feedback feedback_id exists, and who gave it."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT username FROM chat_feedback WHERE id = ?", (feedback_id,)
+            ).fetchone()
+        return (True, row["username"]) if row else (False, None)
+
+    def update_feedback(self, feedback_id: int, *, rating: str, text: str) -> None:
+        """Changes a grade in place, so regrading an answer doesn't add a row."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE chat_feedback SET rating = ?, text = ? WHERE id = ?",
+                (rating, text.strip(), feedback_id),
+            )
+            conn.commit()
+
     def get_feedback(
         self, *, limit: int = 100, username: str | None = None
     ) -> list[FeedbackRecord]:

@@ -22,20 +22,14 @@ const fields = {
   seed: el("seed"),
   status: el("status"),
   question: el("question"),
-  response: el("response"),
-  responsePanel: el("response-panel"),
-  responseLoading: el("response-loading"),
+  composer: el("composer"),
+  ask: el("ask"),
   metrics: el("metrics"),
   performanceChart: el("performance-chart"),
   timingAverages: el("timing-averages"),
   history: el("history"),
   feedbackList: el("feedback-list"),
-  feedbackUp: el("feedback-up"),
-  feedbackDown: el("feedback-down"),
-  feedbackText: el("feedback-text"),
-  submitFeedback: el("submit-feedback"),
   refreshFeedback: el("refresh-feedback"),
-  feedbackStatus: el("feedback-status"),
   diagnostics: el("diagnostics"),
   footerMeta: el("footer-meta"),
   topicButtons: el("topic-buttons"),
@@ -52,11 +46,14 @@ let isAdmin = false;
 let availableRagCollections = [];
 let availableModels = [];
 let defaultModel = "";
-let selectedFeedbackRating = null;
-let lastResponseForFeedback = null;
 // This conversation's turns, kept in the page only: reloading forgets them.
-// Each is {question, answer, sources, citations, answered, pending}.
+// Each is {index, question, answer, sources, citations, answered, pending,
+// failed, status, timings, historyId, model, grade, view}. grade is the
+// answer's own grading form's state; view is the turn's DOM nodes, built
+// once, so streaming one answer doesn't wipe a note typed into another's form.
 let conversation = [];
+// True while an answer is on its way; one question at a time.
+let asking = false;
 const HISTORY_TURNS_SENT = 12;
 const PERFORMANCE_HISTORY_LIMIT = 20;
 const diagnosticsState = {
@@ -97,29 +94,6 @@ function showStatus(msg) {
   if (fields.status) {
     fields.status.textContent = msg;
   }
-}
-
-function showFeedbackStatus(msg) {
-  if (fields.feedbackStatus) {
-    fields.feedbackStatus.textContent = msg;
-  }
-}
-
-function setResponseLoading(isLoading) {
-  if (!fields.responseLoading) {
-    return;
-  }
-  fields.responseLoading.hidden = !isLoading;
-}
-
-function pulseResponsePanel() {
-  if (!fields.responsePanel) {
-    return;
-  }
-  fields.responsePanel.classList.remove("fresh-response");
-  // Restart CSS animation for each new response.
-  void fields.responsePanel.offsetWidth;
-  fields.responsePanel.classList.add("fresh-response");
 }
 
 function setActiveTab(tabId) {
@@ -812,56 +786,6 @@ async function loadHistory() {
   });
 }
 
-function updateFeedbackButtons() {
-  if (fields.feedbackUp) {
-    fields.feedbackUp.classList.toggle("selected", selectedFeedbackRating === "up");
-  }
-  if (fields.feedbackDown) {
-    fields.feedbackDown.classList.toggle("selected", selectedFeedbackRating === "down");
-  }
-}
-
-function setFeedbackRating(rating) {
-  selectedFeedbackRating = selectedFeedbackRating === rating ? null : rating;
-  updateFeedbackButtons();
-}
-
-async function submitFeedback() {
-  if (!lastResponseForFeedback) {
-    showFeedbackStatus("Ask a question first so there is a response to rate.");
-    return;
-  }
-  if (!selectedFeedbackRating) {
-    showFeedbackStatus("Choose thumbs up or thumbs down first.");
-    return;
-  }
-
-  const payload = {
-    rating: selectedFeedbackRating,
-    text: fields.feedbackText ? fields.feedbackText.value.trim() : "",
-    history_id: lastResponseForFeedback.historyId,
-    question: lastResponseForFeedback.question,
-    answer: lastResponseForFeedback.answer,
-    provider: lastResponseForFeedback.provider,
-    model: lastResponseForFeedback.model,
-  };
-  const response = await fetch("/api/feedback", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  });
-  if (!response.ok) {
-    throw new Error(await response.text());
-  }
-  if (fields.feedbackText) {
-    fields.feedbackText.value = "";
-  }
-  selectedFeedbackRating = null;
-  updateFeedbackButtons();
-  showFeedbackStatus("Feedback saved.");
-  await loadFeedback();
-}
-
 async function loadFeedback() {
   if (!fields.feedbackList) {
     return;
@@ -1109,6 +1033,19 @@ function renderSources(turn, turnIndex) {
   return list.childElementCount ? list : null;
 }
 
+// Whether the transcript is scrolled to (near) its end, so new text should
+// keep it there; someone reading further up is left where they are.
+function transcriptAtEnd() {
+  const box = fields.conversation;
+  return !box || box.scrollHeight - box.scrollTop - box.clientHeight < 80;
+}
+
+function scrollTranscriptToEnd() {
+  if (fields.conversation) {
+    fields.conversation.scrollTop = fields.conversation.scrollHeight;
+  }
+}
+
 function renderConversation() {
   const box = fields.conversation;
   if (!box) {
@@ -1117,42 +1054,240 @@ function renderConversation() {
   box.replaceChildren();
   if (!conversation.length) {
     const empty = document.createElement("p");
-    empty.className = "muted";
-    empty.textContent = "Ask a question to start. The conversation is forgotten when you reload.";
+    empty.className = "transcript-empty";
+    empty.textContent =
+      "Ask a question below to start. You can rate every answer, now or later; " +
+      "the conversation is forgotten when you reload.";
     box.append(empty);
     return;
   }
-  conversation.forEach((turn, turnIndex) => {
-    const item = document.createElement("div");
-    item.className = "turn";
-    const question = document.createElement("p");
-    question.className = "turn-question";
-    question.textContent = turn.question;
-    const answer = document.createElement("div");
-    answer.className = "turn-answer";
-    if (turn.answer) {
-      const cited = new Set(turn.citations || []);
-      const citeHref = (n) =>
-        cited.has(n) && (turn.sources || [])[n - 1] ? `#${sourceId(turnIndex, n)}` : null;
-      answer.append(renderMarkdown(turn.answer, { citeHref }));
-    } else if (turn.pending) {
-      answer.textContent = turn.status || "…";
+  for (const turn of conversation) {
+    if (!turn.view) {
+      buildTurn(turn);
     }
-    item.append(question, answer);
-    const sources = renderSources(turn, turnIndex);
-    if (sources) {
-      item.append(sources);
-    }
-    const timing = timingSummary(turn.timings);
-    if (timing) {
-      const line = document.createElement("p");
-      line.className = "turn-timing";
-      line.textContent = `⏱ ${timing}`;
-      item.append(line);
-    }
-    box.append(item);
+    box.append(turn.view.user, turn.view.bot);
+    updateTurn(turn);
+  }
+  scrollTranscriptToEnd();
+}
+
+function messageLabel(text) {
+  const label = document.createElement("span");
+  label.className = "msg-label";
+  label.textContent = text;
+  return label;
+}
+
+// A turn's two messages: the question, and the answer with its grading form.
+function buildTurn(turn) {
+  const user = document.createElement("div");
+  user.className = "msg msg-user";
+  const question = document.createElement("div");
+  question.className = "bubble";
+  question.textContent = turn.question;
+  user.append(messageLabel("You"), question);
+
+  const bot = document.createElement("div");
+  bot.className = "msg msg-bot";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  const body = document.createElement("div");
+  body.className = "turn-answer";
+  const extras = document.createElement("div");
+  const grade = buildGrade(turn);
+  bubble.append(body, extras, grade.root);
+  bot.append(messageLabel("Hacksman"), bubble);
+  turn.view = { user, bot, body, extras, grade };
+}
+
+// Redraws a turn's answer, sources, timing and grading form in place.
+function updateTurn(turn) {
+  const view = turn.view;
+  if (!view) {
+    return;
+  }
+  view.bot.classList.toggle("failed", Boolean(turn.failed));
+  view.body.replaceChildren();
+  if (turn.failed) {
+    const text = document.createElement("p");
+    text.textContent = turn.answer;
+    view.body.append(text);
+  } else if (turn.answer) {
+    const cited = new Set(turn.citations || []);
+    const citeHref = (n) =>
+      cited.has(n) && (turn.sources || [])[n - 1] ? `#${sourceId(turn.index, n)}` : null;
+    view.body.append(renderMarkdown(turn.answer, { citeHref }));
+  } else if (turn.pending) {
+    const waiting = document.createElement("p");
+    waiting.className = "msg-pending";
+    const spinner = document.createElement("span");
+    spinner.className = "spinner";
+    spinner.setAttribute("aria-hidden", "true");
+    waiting.append(spinner, turn.status || "Searching…");
+    view.body.append(waiting);
+  }
+  view.extras.replaceChildren();
+  const sources = renderSources(turn, turn.index);
+  if (sources) {
+    view.extras.append(sources);
+  }
+  const timing = timingSummary(turn.timings);
+  if (timing) {
+    const line = document.createElement("p");
+    line.className = "turn-timing";
+    line.textContent = `⏱ ${timing}`;
+    view.extras.append(line);
+  }
+  view.grade.root.hidden = Boolean(turn.pending || turn.failed);
+  updateGrade(turn);
+}
+
+// Redraws one turn while it streams, keeping the transcript at its end if
+// that's where the reader is.
+function refreshTurn(turn) {
+  const atEnd = transcriptAtEnd();
+  updateTurn(turn);
+  if (atEnd) {
+    scrollTranscriptToEnd();
+  }
+}
+
+function newGrade() {
+  // savedRating and savedText are what the server has, once id is set.
+  return { id: null, rating: null, text: "", savedRating: null, savedText: "", saving: false, error: "" };
+}
+
+// An answer's grading form: thumbs up or down save at once, with the note.
+function buildGrade(turn) {
+  const root = document.createElement("div");
+  root.className = "grade";
+  root.setAttribute("role", "group");
+  root.setAttribute("aria-label", "Rate this answer");
+  root.hidden = true;
+
+  const thumb = (rating, symbol, title) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = symbol;
+    button.title = title;
+    button.setAttribute("aria-label", title);
+    button.addEventListener("click", () => saveGrade(turn, rating));
+    return button;
+  };
+  const up = thumb("up", "👍", "Good answer");
+  const down = thumb("down", "👎", "Bad answer");
+
+  const note = document.createElement("textarea");
+  note.rows = 1;
+  note.placeholder = "Optional note: what was right or wrong?";
+  note.setAttribute("aria-label", "Note about this answer");
+  note.addEventListener("input", () => {
+    turn.grade.text = note.value;
+    updateGrade(turn);
   });
-  box.scrollTop = box.scrollHeight;
+
+  const save = document.createElement("button");
+  save.type = "button";
+  save.textContent = "Save note";
+  save.addEventListener("click", () => saveGrade(turn, turn.grade.rating));
+
+  const status = document.createElement("span");
+  status.className = "grade-status";
+  status.setAttribute("aria-live", "polite");
+
+  root.append(up, down, note, save, status);
+  return { root, up, down, note, save, status };
+}
+
+function updateGrade(turn) {
+  const grade = turn.grade;
+  const view = turn.view.grade;
+  for (const [button, rating] of [
+    [view.up, "up"],
+    [view.down, "down"],
+  ]) {
+    button.classList.toggle("selected", grade.rating === rating);
+    button.setAttribute("aria-pressed", grade.rating === rating ? "true" : "false");
+    button.disabled = grade.saving;
+  }
+  if (view.note.value !== grade.text) {
+    view.note.value = grade.text;
+  }
+  const changed =
+    grade.id === null ||
+    grade.rating !== grade.savedRating ||
+    grade.text.trim() !== grade.savedText;
+  view.save.disabled = grade.saving || !grade.rating || !changed;
+  let message = "";
+  let saved = false;
+  if (grade.saving) {
+    message = "Saving…";
+  } else if (grade.error) {
+    message = grade.error;
+  } else if (grade.id !== null && !changed) {
+    message = "Saved";
+    saved = true;
+  } else if (grade.id !== null) {
+    message = "Note not saved yet";
+  } else if (grade.text.trim()) {
+    message = "Choose 👍 or 👎 to save";
+  }
+  view.status.textContent = message;
+  view.status.classList.toggle("saved", saved);
+}
+
+// Saves an answer's grade: the first time as new feedback, after that by
+// changing the same feedback, so going back to regrade doesn't add a row.
+async function saveGrade(turn, rating) {
+  const grade = turn.grade;
+  if (!rating || grade.saving) {
+    return;
+  }
+  grade.rating = rating;
+  grade.saving = true;
+  grade.error = "";
+  updateGrade(turn);
+  const text = grade.text.trim();
+  try {
+    const response =
+      grade.id === null
+        ? await fetch("/api/feedback", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              rating,
+              text,
+              history_id: turn.historyId,
+              question: turn.question,
+              answer: turn.answer,
+              provider: "openai",
+              model: turn.model,
+            }),
+          })
+        : await fetch(`/api/feedback/${grade.id}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ rating, text }),
+          });
+    if (!response.ok) {
+      throw await errorFromResponse(response);
+    }
+    const data = await response.json();
+    grade.id = data.id;
+    grade.savedRating = rating;
+    grade.savedText = text;
+  } catch (err) {
+    grade.error = `Not saved: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    grade.saving = false;
+    updateGrade(turn);
+  }
+  if (!grade.error) {
+    loadFeedback().catch(() => {});
+    if (isAdmin) {
+      loadUsers().catch(() => {});
+    }
+  }
 }
 
 function historyPayload() {
@@ -1193,11 +1328,11 @@ async function readChatStream(response, turn) {
       const event = JSON.parse(line);
       if (event.type === "delta") {
         turn.answer += event.text;
-        renderConversation();
+        refreshTurn(turn);
       } else if (event.type === "tool") {
         turn.answer = "";
         turn.status = event.text || "Looking that up…";
-        renderConversation();
+        refreshTurn(turn);
       } else if (event.type === "error") {
         throw chatError(event.detail || "The model failed.", event);
       } else if (event.type === "done") {
@@ -1237,17 +1372,31 @@ async function errorFromResponse(response) {
 
 async function askQuestion() {
   const question = fields.question.value.trim();
+  if (asking) {
+    return;
+  }
   if (!question) {
     showStatus("Enter a question first.");
     return;
   }
   showStatus(isAdmin ? "Saving settings and searching..." : "Searching...");
   const history = historyPayload();
-  const turn = { question, answer: "", sources: [], citations: [], pending: true };
+  const turn = {
+    index: conversation.length,
+    question,
+    answer: "",
+    sources: [],
+    citations: [],
+    pending: true,
+    historyId: null,
+    model: getCurrentModel(),
+    grade: newGrade(),
+  };
   conversation.push(turn);
   renderConversation();
   fields.question.value = "";
-  setResponseLoading(true);
+  resizeComposer();
+  setAsking(true);
   try {
     // An admin's chat uses what's in the settings panel; everyone else's
     // uses the saved settings.
@@ -1268,7 +1417,6 @@ async function askQuestion() {
     if (!response.ok) {
       throw await errorFromResponse(response);
     }
-    setResponseLoading(false);
     const data = await readChatStream(response, turn);
     turn.pending = false;
     turn.answer = data.answer;
@@ -1276,19 +1424,10 @@ async function askQuestion() {
     turn.citations = data.citations || [];
     turn.answered = data.answered;
     turn.timings = data.timings || null;
+    turn.historyId = data.history_id ?? null;
+    turn.model = (data.metrics && data.metrics.model) || turn.model;
     updateTimingStats(data.timing_stats);
-    renderConversation();
-    pulseResponsePanel();
-    lastResponseForFeedback = {
-      question,
-      answer: data.answer,
-      historyId: data.history_id ?? null,
-      provider: "openai",
-      model: (data.metrics && data.metrics.model) || getCurrentModel(),
-    };
-    selectedFeedbackRating = null;
-    updateFeedbackButtons();
-    showFeedbackStatus("");
+    refreshTurn(turn);
     diagnosticsState.rag.lastContextChunks = turn.sources.length;
     diagnosticsState.rag.lastContextCollections = Array.from(
       new Set(turn.sources.map((chunk) => chunk.collection))
@@ -1331,16 +1470,31 @@ async function askQuestion() {
     turn.answer = `Request failed: ${message}`;
     turn.timings = err?.timings || null;
     updateTimingStats(err?.timingStats);
-    renderConversation();
+    refreshTurn(turn);
     diagnosticsState.rag.lastError = message;
     diagnosticsState.rag.lastAskedAt = isoNow();
     renderDiagnostics();
     showStatus("Chat request failed.");
-    lastResponseForFeedback = null;
-    showFeedbackStatus("");
   } finally {
-    setResponseLoading(false);
+    setAsking(false);
   }
+}
+
+function setAsking(value) {
+  asking = value;
+  if (fields.ask) {
+    fields.ask.disabled = value;
+  }
+}
+
+// The question box grows with what's typed, up to its CSS max-height.
+function resizeComposer() {
+  const box = fields.question;
+  if (!box) {
+    return;
+  }
+  box.style.height = "auto";
+  box.style.height = `${box.scrollHeight}px`;
 }
 
 bindClick("save-settings", async () => {
@@ -1352,13 +1506,16 @@ bindClick("save-settings", async () => {
   }
 });
 
-bindClick("ask", async () => {
-  try {
-    await askQuestion();
-  } catch (err) {
-    showStatus(err instanceof Error ? err.message : String(err));
-  }
-});
+if (fields.composer) {
+  fields.composer.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await askQuestion();
+    } catch (err) {
+      showStatus(err instanceof Error ? err.message : String(err));
+    }
+  });
+}
 
 bindClick("refresh-topics", async () => {
   showStatus("Refreshing topics...");
@@ -1429,28 +1586,12 @@ bindClick("clear-performance-trend", () => {
   clearPerformanceTrend();
 });
 
-bindClick("feedback-up", () => {
-  setFeedbackRating("up");
-});
-
-bindClick("feedback-down", () => {
-  setFeedbackRating("down");
-});
-
-bindClick("submit-feedback", async () => {
-  try {
-    await submitFeedback();
-  } catch (err) {
-    showFeedbackStatus(`Save feedback failed: ${err instanceof Error ? err.message : String(err)}`);
-  }
-});
-
 bindClick("refresh-feedback", async () => {
   try {
     await loadFeedback();
-    showFeedbackStatus("Feedback list refreshed.");
+    showStatus("Feedback list refreshed.");
   } catch (err) {
-    showFeedbackStatus(`Refresh feedback failed: ${err instanceof Error ? err.message : String(err)}`);
+    showStatus(`Refresh feedback failed: ${err instanceof Error ? err.message : String(err)}`);
   }
 });
 
@@ -1465,11 +1606,14 @@ if (fields.refreshModels) {
   });
 }
 bindClick("new-conversation", () => {
+  if (asking) {
+    showStatus("Wait for the answer before starting a new conversation.");
+    return;
+  }
   conversation = [];
   renderConversation();
-  lastResponseForFeedback = null;
-  showFeedbackStatus("");
   showStatus("New conversation started.");
+  fields.question?.focus();
 });
 if (fields.temporaryChat) {
   fields.temporaryChat.addEventListener("change", () => {
@@ -1478,6 +1622,7 @@ if (fields.temporaryChat) {
   });
 }
 if (fields.question) {
+  fields.question.addEventListener("input", resizeComposer);
   fields.question.addEventListener("keydown", async (event) => {
     if (event.key !== "Enter" || event.shiftKey || event.isComposing) {
       return;
