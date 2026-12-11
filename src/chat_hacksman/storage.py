@@ -659,17 +659,18 @@ class Storage:
             for row in rows
         ]
 
-    def clear_history(self, *, username: str | None = None) -> int:
-        """Deletes everyone's chats, or only username's if given."""
-        where, params = _user_filter(username)
+    def clear_history(self, *, username: str | None, everyone: bool = False) -> int:
+        """Deletes username's chats (None: those saved without one), or
+        with everyone, all of them."""
+        where, params = ("", ()) if everyone else _owner_filter(username)
         with self._connect() as conn:
             cursor = conn.execute(f"DELETE FROM chat_history {where}", params)  # noqa: S608
             conn.commit()
             return int(cursor.rowcount or 0)
 
-    def delete_latest_history(self, *, username: str | None = None) -> int:
-        """Deletes the newest chat: anyone's, or username's if given."""
-        where, params = _user_filter(username)
+    def delete_latest_history(self, *, username: str | None) -> int:
+        """Deletes username's newest chat (None: the newest saved without one)."""
+        where, params = _owner_filter(username)
         with self._connect() as conn:
             cursor = conn.execute(
                 f"""
@@ -1079,6 +1080,14 @@ class Storage:
 def _user_filter(username: str | None) -> tuple[str, tuple[str, ...]]:
     """A WHERE clause limiting rows to username's, or none for everyone's."""
     return ("WHERE username = ?", (username,)) if username is not None else ("", ())
+
+
+def _owner_filter(username: str | None) -> tuple[str, tuple[str, ...]]:
+    """A WHERE clause limiting rows to username's; None means rows saved
+    without a username (no login), never everyone's."""
+    if username is None:
+        return "WHERE username IS NULL", ()
+    return "WHERE username = ?", (username,)
 
 
 def _add_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:

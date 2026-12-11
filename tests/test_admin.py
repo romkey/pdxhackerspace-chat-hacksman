@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 # Any: request bodies are JSON; ASGI messages are dicts.
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -221,8 +221,16 @@ def test_schema_4_database_gains_usernames(tmp_path: Path) -> None:
     assert migrated.get_history(username="bob") == []
 
 
+@pytest.mark.parametrize(
+    ("during_tools", "saved_answer"),
+    [
+        (False, "Wear glasses" + INTERRUPTED_NOTE),
+        # The text before a tool call is dropped while the tool runs.
+        (True, INTERRUPTED_NOTE.strip()),
+    ],
+)
 def test_streamed_chat_is_saved_when_the_browser_disconnects(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, during_tools: bool, saved_answer: str
 ) -> None:
     fake_retrieve(monkeypatch)
     started = asyncio.Event()
@@ -232,6 +240,8 @@ def test_streamed_chat_is_saved_when_the_browser_disconnects(
     ) -> AsyncIterator[str]:  # Any: chat_stream's keywords.
         state.parts.append("Wear glasses")
         yield "Wear glasses"
+        if during_tools:
+            state.parts.clear()
         started.set()
         await asyncio.sleep(30)  # the browser leaves before this ends
         state.result = llm_result()
@@ -274,4 +284,31 @@ def test_streamed_chat_is_saved_when_the_browser_disconnects(
     asyncio.run(run())
     [row] = app.state.services.storage.get_history()
     assert row.question == "PPE?"
-    assert row.answer == "Wear glasses" + INTERRUPTED_NOTE
+    assert row.answer == saved_answer
+
+
+@pytest.mark.usefixtures("answers")
+def test_without_login_deleting_your_history_keeps_named_chats(make_client: MakeClient) -> None:
+    with make_client() as client:
+        storage = cast(Storage, client.app.state.services.storage)  # type: ignore[attr-defined]
+        for question in ("bob's first", "bob's second"):
+            storage.append_history(
+                provider="openai",
+                model="m",
+                system_prompt="x",
+                question=question,
+                answer="a",
+                rag_collections=[],
+                rag_hits=0,
+                config_snapshot={},
+                username="bob",
+            )
+        client.post("/api/chat", json={"question": "anonymous one"})
+        client.post("/api/chat", json={"question": "anonymous two"})
+
+        assert client.delete("/api/history/latest").json() == {"deleted_rows": 1}
+        assert client.delete("/api/history").json() == {"deleted_rows": 1}
+        remaining = client.get("/api/history").json()
+        assert [row["question"] for row in remaining] == ["bob's second", "bob's first"]
+        # Everyone's still goes, when asked for.
+        assert client.delete("/api/history?all=true").json() == {"deleted_rows": 2}

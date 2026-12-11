@@ -758,11 +758,11 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         who: Annotated[Viewer, Depends(viewer)],
         everyone: bool = Query(default=False, alias="all"),
     ) -> dict[str, int]:
-        """Deletes your own chats; an admin with all=true deletes everyone's."""
+        """Deletes your own chats; an admin with all=true deletes everyone's.
+        With no login, your own are the chats saved without a username."""
         if everyone and not who.is_admin:
             raise HTTPException(status_code=403, detail="Admins only")
-        username = None if everyone else who.username
-        deleted_rows = storage.clear_history(username=username)
+        deleted_rows = storage.clear_history(username=who.username, everyone=everyone)
         logger.info("Cleared chat history all=%s rows=%d", everyone, deleted_rows)
         return {"deleted_rows": deleted_rows}
 
@@ -1034,14 +1034,13 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             yield line({"type": "error", **failure(prepared.timer, str(exc))})
             return
         except asyncio.CancelledError, GeneratorExit:
-            # The browser went away mid-answer (closed, reloaded): save what
-            # was said so far, so the chat isn't lost from history.
-            answer = "".join(state.parts)
-            if answer.strip():
-                logger.info("Browser disconnected mid-answer; saving the partial answer")
-                finish(
-                    request, settings, prepared, answer + INTERRUPTED_NOTE, state.result, username
-                )
+            # The browser went away mid-answer (closed, reloaded): save the
+            # question and what was said so far, so the chat isn't lost from
+            # history. The answer may be empty: the text before a tool call
+            # is dropped while the tool runs.
+            answer = ("".join(state.parts) + INTERRUPTED_NOTE).strip()
+            logger.info("Browser disconnected mid-answer; saving the chat as interrupted")
+            finish(request, settings, prepared, answer, state.result, username)
             raise
         response = finish(request, settings, prepared, "".join(state.parts), state.result, username)
         yield line({"type": "done", **response.model_dump(mode="json")})
