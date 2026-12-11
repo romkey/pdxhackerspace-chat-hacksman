@@ -21,6 +21,17 @@ described by their git tags and commit messages.
   channel names removed; and every line the app and httpx logged for that
   chat, at `LOG_LEVEL`. `POST /api/chat` takes `"debug": true`; it is
   ignored for anyone who isn't an admin. Failed chats carry the trace too.
+- Admins can drop their privileges for the rest of a login session ("Drop
+  Admin" in the navbar, `POST /api/admin/drop`) to see the app as a member
+  does; signing out and in again restores them. `GET /api/whoami` has
+  `admin_dropped`. The database schema goes to version 6.
+
+### Changed
+
+- A navbar across the top for everyone: "Chat Hacksman", who's signed in
+  and Sign Out (moved from the footer), and for admins Users (moved from
+  the tabs) and Drop Admin. Members no longer get the left sidebar; the chat
+  takes the page. Refresh Topics moved under the topics list.
 
 ## [0.15.0] - 2026-12-11
 

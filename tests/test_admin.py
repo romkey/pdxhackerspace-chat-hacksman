@@ -66,6 +66,7 @@ def test_admin_group_member_is_an_admin_and_others_are_not(
             "login_required": True,
             "username": "alice",
             "is_admin": True,
+            "admin_dropped": False,
         }
         assert bob.get("/api/whoami").json()["is_admin"] is False
 
@@ -107,6 +108,48 @@ def test_local_login_is_an_admin(make_client: MakeClient) -> None:
         client.post("/login", data={"username": "op", "password": PASSWORD})
         assert client.get("/api/whoami").json()["is_admin"] is True
         assert client.get("/api/settings").status_code == 200
+
+
+def test_admin_can_drop_privileges_until_logging_out(
+    make_client: MakeClient, mock_http: MockHttp
+) -> None:
+    provider = FakeProvider()
+    mock_http(provider.handler)
+    with make_client(**SSO) as alice, make_client(**SSO) as bob, make_client(**SSO) as carol:
+        _login(alice, provider, "alice", ["chat-admins"])
+        _login(bob, provider, "bob", [])
+        _login(carol, provider, "carol", ["chat-admins"])
+        # A member has nothing to drop.
+        assert bob.post("/api/admin/drop").status_code == 403
+
+        dropped = alice.post("/api/admin/drop")
+        assert dropped.status_code == 200
+        assert dropped.json()["is_admin"] is False
+        assert dropped.json()["admin_dropped"] is True
+        who = alice.get("/api/whoami").json()
+        assert (who["is_admin"], who["admin_dropped"]) == (False, True)
+        assert alice.get("/api/settings").status_code == 403
+        assert alice.get("/api/users").status_code == 403
+        assert alice.get("/api/history?user=bob").status_code == 403
+        # Dropped once is dropped for the session.
+        assert alice.post("/api/admin/drop").status_code == 403
+
+        # Only alice's session changed: carol is still an admin, and the
+        # users list still shows alice as one.
+        users = {user["username"]: user for user in carol.get("/api/users").json()}
+        assert users["alice"]["is_admin"] is True
+
+        alice.post("/logout")
+        _login(alice, provider, "alice", ["chat-admins"])
+        who = alice.get("/api/whoami").json()
+        assert (who["is_admin"], who["admin_dropped"]) == (True, False)
+        assert alice.get("/api/settings").status_code == 200
+
+
+def test_without_login_there_is_no_admin_to_drop(make_client: MakeClient) -> None:
+    with make_client() as client:
+        assert client.post("/api/admin/drop").status_code == 409
+        assert client.get("/api/whoami").json()["is_admin"] is True
 
 
 @pytest.mark.usefixtures("answers")

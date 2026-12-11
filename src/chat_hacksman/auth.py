@@ -36,10 +36,13 @@ class OidcError(Exception):
 @dataclass(frozen=True, slots=True)
 class Viewer:
     """Who is making a request. username is None when no login is
-    configured; then everyone is an admin, since nobody could be otherwise."""
+    configured; then everyone is an admin, since nobody could be otherwise.
+    admin_dropped: an admin who dropped their privileges for this session,
+    so is_admin is False until they log in again."""
 
     username: str | None
     is_admin: bool
+    admin_dropped: bool = False
 
 
 @dataclass(frozen=True, slots=True)

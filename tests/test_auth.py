@@ -90,6 +90,7 @@ def test_no_login_configured_leaves_the_app_open(make_client: MakeClient) -> Non
             "login_required": False,
             "username": None,
             "is_admin": True,
+            "admin_dropped": False,
         }
         response = client.get("/login", follow_redirects=False)
         assert response.status_code == 303
@@ -130,6 +131,7 @@ def test_local_login_protects_routes(make_client: MakeClient) -> None:
             "login_required": True,
             "username": "alice",
             "is_admin": True,
+            "admin_dropped": False,
         }
 
         logout = client.post("/logout", follow_redirects=False)

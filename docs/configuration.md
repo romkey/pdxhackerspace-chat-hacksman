@@ -28,16 +28,18 @@ restarts don't log anyone out. `BASIC_AUTH_USERNAME` and
 
 Each chat and each piece of feedback is saved with the username of whoever
 made it. Everyone sees only their own history and feedback. Admins also
-see everyone's, the Users tab (everyone who has logged in or chatted, with
-counts), the settings panel and the reports; only they can change the
-settings. Who is an admin:
+see everyone's, the Users page in the navbar (everyone who has logged in or
+chatted, with counts), the settings sidebar and the reports; only they can
+change the settings. Members get no sidebar, just the chat. Who is an admin:
 
 - the local account, always (it's the operator's);
 - someone who logs in by single sign-on and is in `OIDC_ADMIN_GROUP`;
 - everyone, when no login is configured (there's no one to tell apart).
 
 Admin is decided at login, so a group change takes effect at the next
-login. Upgrading to the version with usernames ends existing sessions so
+login. An admin can press "Drop Admin" in the navbar to use the app as a
+member for the rest of that login session; signing out and in again brings
+admin back. (Not offered when no login is configured: there's no session.) Upgrading to the version with usernames ends existing sessions so
 everyone gets their role; chats and feedback saved before it have no
 username, and only admins see them.
 

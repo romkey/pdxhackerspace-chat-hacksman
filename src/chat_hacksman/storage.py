@@ -24,7 +24,7 @@ from chat_hacksman.timing import stage_sort_key
 
 # Bump when the schema changes, and migrate older databases in _init_db
 # (stored in SQLite's PRAGMA user_version).
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # DEFAULT_SYSTEM_PROMPT before 0.9.0; a saved copy of it is dropped so the
 # member bot's prompt takes over.
@@ -215,6 +215,9 @@ class Storage:
                 )
             if version < 5:
                 self._migrate_to_usernames(conn)
+            if version < 6:
+                # Version 6: an admin can drop their privileges for one session.
+                _add_column(conn, "login_sessions", "admin_dropped", "INTEGER NOT NULL DEFAULT 0")
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION:d}")
 
     def _migrate_to_openai_chat(self, conn: sqlite3.Connection) -> None:
@@ -331,11 +334,24 @@ class Storage:
         """Who an unexpired session belongs to, or None."""
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT username, is_admin FROM login_sessions "
+                "SELECT username, is_admin, admin_dropped FROM login_sessions "
                 "WHERE token_hash = ? AND expires_at > ?",
                 (token_hash, datetime.now(UTC).isoformat()),
             ).fetchone()
-        return Viewer(str(row["username"]), bool(row["is_admin"])) if row else None
+        if row is None:
+            return None
+        dropped = bool(row["is_admin"]) and bool(row["admin_dropped"])
+        return Viewer(
+            str(row["username"]), bool(row["is_admin"]) and not dropped, admin_dropped=dropped
+        )
+
+    def drop_admin(self, token_hash: str) -> None:
+        """Makes this session a member's until it ends; logging in again
+        starts a new session with the login's own role."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE login_sessions SET admin_dropped = 1 WHERE token_hash = ?", (token_hash,)
+            )
 
     def delete_login_session(self, token_hash: str) -> None:
         with self._connect() as conn:

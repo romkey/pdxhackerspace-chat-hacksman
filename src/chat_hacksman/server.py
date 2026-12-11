@@ -603,7 +603,25 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
     @app.get("/api/whoami", response_model=WhoAmIResponse)
     async def whoami(who: Annotated[Viewer, Depends(viewer)]) -> WhoAmIResponse:
         return WhoAmIResponse(
-            login_required=config.login_required, username=who.username, is_admin=who.is_admin
+            login_required=config.login_required,
+            username=who.username,
+            is_admin=who.is_admin,
+            admin_dropped=who.admin_dropped,
+        )
+
+    @app.post("/api/admin/drop", response_model=WhoAmIResponse)
+    async def drop_admin(
+        request: Request, who: Annotated[Viewer, Depends(admin)]
+    ) -> WhoAmIResponse:
+        """Turns this session into a member's, to see the app as members do;
+        logging out and in again brings the admin role back."""
+        token = request.cookies.get(SESSION_COOKIE)
+        if not config.login_required or not token:
+            raise HTTPException(status_code=409, detail="No login session to drop admin from")
+        storage.drop_admin(hash_token(token))
+        logger.info("An admin dropped their privileges for this session")
+        return WhoAmIResponse(
+            login_required=True, username=who.username, is_admin=False, admin_dropped=True
         )
 
     index_html = _index_html()

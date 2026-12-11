@@ -873,6 +873,11 @@ function applyRole() {
   document.querySelectorAll(".not-admin-only").forEach((node) => {
     node.hidden = isAdmin;
   });
+  // Members have no settings sidebar: the chat takes the whole width.
+  const layout = el("layout");
+  if (layout) {
+    layout.classList.toggle("no-sidebar", !isAdmin);
+  }
 }
 
 function fillUserSelect(select, users, everyoneLabel) {
@@ -1620,6 +1625,26 @@ bindClick("clear-all-history", async () => {
   }
 });
 
+bindClick("drop-admin", async () => {
+  if (
+    !window.confirm(
+      "Drop your admin privileges until you sign out? You'll see the app as a member does.",
+    )
+  ) {
+    return;
+  }
+  try {
+    const response = await fetch("/api/admin/drop", { method: "POST" });
+    if (!response.ok) {
+      throw new Error(await response.text());
+    }
+    // Start over as a member: the page forgets the admin's settings and lists.
+    window.location.reload();
+  } catch (err) {
+    showStatus(`Drop admin failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+});
+
 bindClick("refresh-users", async () => {
   try {
     await loadUsers();
@@ -1775,6 +1800,19 @@ async function loadWhoAmI() {
       user.textContent = who.username;
       status.hidden = false;
     }
+    const logoutForm = el("logout-form");
+    if (logoutForm) {
+      logoutForm.hidden = !who.login_required;
+    }
+    // Dropping admin lasts for this login session, so it needs one.
+    const dropAdmin = el("drop-admin");
+    if (dropAdmin) {
+      dropAdmin.hidden = !(isAdmin && who.login_required);
+    }
+    const dropped = el("admin-dropped");
+    if (dropped) {
+      dropped.hidden = !who.admin_dropped;
+    }
   } catch (err) {
     showStatus(`Login status unavailable: ${err instanceof Error ? err.message : String(err)}`);
   }
@@ -1826,7 +1864,7 @@ async function bootstrap() {
   await loadHistory();
   await loadFeedback();
   await loadTimingStats();
-  showStatus("Ready.");
+  showStatus("");
 }
 
 bootstrap().catch((err) => {
