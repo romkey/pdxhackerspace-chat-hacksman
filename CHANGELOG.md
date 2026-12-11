@@ -7,18 +7,8 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
-## [0.14.0] - 2026-12-11
-
 ### Added
 
-- Admins. Members of `OIDC_ADMIN_GROUP` (from the ID token's groups claim,
-  `OIDC_GROUPS_CLAIM`), and the local account, are admins: they see
-  everyone's history and feedback (or one person's), a Users tab listing
-  everyone who has logged in or chatted with their chat and thumbs
-  up/down counts, the settings panel and the reports, and can clear
-  everyone's history. Everyone else sees and deletes only their own
-  history and feedback, can rate only their own chats, and can't read or
-  change the settings. With no login configured, everyone is an admin.
 - `PUT /api/feedback/{id}` changes a grade (rating and note) in place:
   your own, or anyone's for an admin.
 
@@ -32,6 +22,22 @@ described by their git tags and commit messages.
   the saved feedback instead of adding more. The topic buttons sit under
   the question box, and the performance and diagnostics panels are folded
   away under "Performance and diagnostics".
+
+## [0.14.0] - 2026-12-11
+
+### Added
+
+- Admins. Members of `OIDC_ADMIN_GROUP` (from the ID token's groups claim,
+  `OIDC_GROUPS_CLAIM`), and the local account, are admins: they see
+  everyone's history and feedback (or one person's), a Users tab listing
+  everyone who has logged in or chatted with their chat and thumbs
+  up/down counts, the settings panel and the reports, and can clear
+  everyone's history. Everyone else sees and deletes only their own
+  history and feedback, can rate only their own chats, and can't read or
+  change the settings. With no login configured, everyone is an admin.
+
+### Changed
+
 - Chats and feedback are saved with the username of whoever made them.
   Upgrading ends existing sessions, so everyone logs in again and gets
   their role; older chats and feedback have no username and only admins
