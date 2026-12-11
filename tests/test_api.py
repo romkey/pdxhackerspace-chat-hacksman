@@ -357,6 +357,9 @@ def test_root_serves_the_ui(make_client: MakeClient) -> None:
     assert f'/static/app.js?v={version}"' in response.text
     assert f'/static/markdown.js?v={version}"' in response.text
     assert "?v=dev" not in response.text
+    # The page hides with the hidden attribute (Sign Out with no login, say),
+    # so no display rule may override it.
+    assert "[hidden] { display: none !important; }" in response.text
 
 
 def test_feedback_endpoint_records_and_returns_feedback(

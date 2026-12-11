@@ -29,7 +29,8 @@ described by their git tags and commit messages.
 ### Changed
 
 - A navbar across the top for everyone: "Chat Hacksman", who's signed in
-  and Sign Out (moved from the footer), and for admins Users (moved from
+  and Sign Out (moved from the footer; only when a login is configured),
+  and for admins Users (moved from
   the tabs) and Drop Admin. Members no longer get the left sidebar; the chat
   takes the page. Refresh Topics moved under the topics list.
 
