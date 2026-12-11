@@ -17,6 +17,22 @@ def test_defaults() -> None:
     assert settings.oidc_login_label == "Login via Authentik"
 
 
+def test_bot_name_defaults_and_names_the_bot_in_the_prompt() -> None:
+    default = Settings.from_env({})
+    assert default.bot_name == "Chat Hacksman"
+    assert default.default_system_prompt.startswith("You are Chat Hacksman, ")
+
+    named = Settings.from_env({"BOT_NAME": "  Hackerspace Helper "})
+    assert named.bot_name == "Hackerspace Helper"
+    assert named.default_system_prompt.startswith("You are Hackerspace Helper, ")
+
+
+def test_saved_prompt_wins_over_bot_name() -> None:
+    settings = Settings.from_env({"BOT_NAME": "Helper", "DEFAULT_SYSTEM_PROMPT": "Be brief."})
+    assert settings.bot_name == "Helper"
+    assert settings.default_system_prompt == "Be brief."
+
+
 def test_collections_default_to_the_member_bots() -> None:
     assert Settings.from_env({}).rag_collections == ("hs_member", "hs_catalog")
     assert Settings.from_env({"RAG_COLLECTIONS": " a, b ,a,"}).rag_collections == ("a", "b")

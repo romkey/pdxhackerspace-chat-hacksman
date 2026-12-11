@@ -7,6 +7,13 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+### Added
+
+- `BOT_NAME` (default `Chat Hacksman`): the name the bot goes by. Its
+  answers in chat are labelled with it instead of "Hacksman", and it is
+  used in the page title, navbar, footer, login page and the default
+  prompt ("You are ..."). A prompt already saved in the UI is unchanged.
+
 ## [0.16.0] - 2026-12-11
 
 ### Added

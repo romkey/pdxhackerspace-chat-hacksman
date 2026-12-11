@@ -1079,6 +1079,9 @@ function renderConversation() {
   scrollTranscriptToEnd();
 }
 
+// The bot's name from BOT_NAME (GET /api/meta), for its messages and the page.
+let botName = "Chat Hacksman";
+
 function messageLabel(text) {
   const label = document.createElement("span");
   label.className = "msg-label";
@@ -1105,7 +1108,7 @@ function buildTurn(turn) {
   const grade = buildGrade(turn);
   const debugBox = document.createElement("div");
   bubble.append(body, extras, grade.root, debugBox);
-  bot.append(messageLabel("Hacksman"), bubble);
+  bot.append(messageLabel(botName), bubble);
   turn.view = { user, bot, body, extras, grade, debug: debugBox, debugDrawn: null };
 }
 
@@ -1764,22 +1767,36 @@ async function loadMeta() {
       throw new Error(await response.text());
     }
     const meta = await response.json();
-    const appName = meta.app_name || "Chat Hacksman";
+    const appName = meta.app_name || botName;
+    if (appName !== botName) {
+      botName = appName;
+      document.title = appName;
+      const brand = document.querySelector(".navbar .brand");
+      if (brand) {
+        brand.textContent = appName;
+      }
+      document.querySelectorAll(".msg-bot > .msg-label").forEach((label) => {
+        label.textContent = appName;
+      });
+    }
     const version = meta.version || "unknown";
     const repoUrl = meta.repo_url || "";
     if (!fields.footerMeta) {
       return;
     }
     if (repoUrl) {
-      fields.footerMeta.innerHTML =
-        `${appName} v${version} - ` +
-        `<a href="${repoUrl}" target="_blank" rel="noopener noreferrer">GitHub</a>`;
+      const link = document.createElement("a");
+      link.href = repoUrl;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      link.textContent = "GitHub";
+      fields.footerMeta.replaceChildren(`${appName} v${version} - `, link);
     } else {
       fields.footerMeta.textContent = `${appName} v${version}`;
     }
   } catch (err) {
     if (fields.footerMeta) {
-      fields.footerMeta.textContent = "Chat Hacksman";
+      fields.footerMeta.textContent = botName;
     }
     showStatus(`Meta load failed: ${err instanceof Error ? err.message : String(err)}`);
   }

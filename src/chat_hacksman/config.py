@@ -52,10 +52,13 @@ DEFAULT_OIDC_GROUPS_CLAIM = "groups"
 
 DEFAULT_COLLECTIONS: tuple[str, ...] = ("hs_member", "hs_catalog")
 
-# The member bot's own instructions; the answering rules shared by both bots
-# are fixed in llm.ANSWERING_RULES and always come first.
-DEFAULT_SYSTEM_PROMPT = (
-    "You are Chat Hacksman, the PDX Hackerspace assistant for logged-in members. "
+DEFAULT_BOT_NAME = "Chat Hacksman"
+
+# The member bot's own instructions, with {bot_name} for the name it goes
+# by; the answering rules shared by both bots are fixed in
+# llm.ANSWERING_RULES and always come first.
+SYSTEM_PROMPT_TEMPLATE = (
+    "You are {bot_name}, the PDX Hackerspace assistant for logged-in members. "
     "Help members find resources, policies and procedures, and explain how the "
     "space's own devices are built.\n"
     "- Entering and leaving: explain fob use at the main entrance and the back gate, "
@@ -71,6 +74,14 @@ DEFAULT_SYSTEM_PROMPT = (
     "- When you can't answer, suggest the Slack channel or wiki page the context "
     "points to, or asking at the open house."
 )
+
+
+def default_system_prompt(bot_name: str) -> str:
+    """The member bot's instructions for a bot called bot_name."""
+    return SYSTEM_PROMPT_TEMPLATE.format(bot_name=bot_name)
+
+
+DEFAULT_SYSTEM_PROMPT = default_system_prompt(DEFAULT_BOT_NAME)
 
 DEFAULT_NO_ANSWER_MESSAGE = (
     "I couldn't find that in anything I can search: the wiki, policies, signs, "
@@ -262,6 +273,8 @@ class Settings:
     host: str = "127.0.0.1"
     port: int = 8000
     log_level: str = "INFO"
+    # The name the bot goes by: in chat, the UI and the default prompt.
+    bot_name: str = DEFAULT_BOT_NAME
     # The space's timezone: the bot's idea of "now" and "today".
     space_timezone: str = "America/Los_Angeles"
     repo_url: str = "https://github.com/romkey/pdxhackerspace-chat-hacksman"
@@ -399,11 +412,14 @@ class Settings:
             else parse_prefix(prefix_text)
         )
 
+        bot_name = env.get("BOT_NAME", "").strip() or cls.bot_name
+
         return cls(
             db_path=Path(env.get("CHAT_HACKSMAN_DB_PATH", "").strip() or cls.db_path),
             host=env.get("APP_HOST", "").strip() or cls.host,
             port=port,
             log_level=log_level,
+            bot_name=bot_name,
             space_timezone=_timezone(env, "SPACE_TIMEZONE", cls.space_timezone),
             repo_url=env.get("REPO_URL", "").strip() or cls.repo_url,
             topics_url=_url(env, "RAG_TOPICS_URL", cls.topics_url),
@@ -459,7 +475,7 @@ class Settings:
             llm_model=env.get("LLM_MODEL", "").strip(),
             llm_extra_body=_json_object(env, "LLM_EXTRA_BODY"),
             default_system_prompt=(
-                env.get("DEFAULT_SYSTEM_PROMPT", "").strip() or cls.default_system_prompt
+                env.get("DEFAULT_SYSTEM_PROMPT", "").strip() or default_system_prompt(bot_name)
             ),
             events_api_url=_optional_url(env, "EVENTS_API_URL"),
             events_api_token=_optional(env, "EVENTS_API_TOKEN"),
