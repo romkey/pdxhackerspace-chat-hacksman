@@ -7,6 +7,8 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-11
+
 ### Added
 
 - `PUT /api/feedback/{id}` changes a grade (rating and note) in place:
