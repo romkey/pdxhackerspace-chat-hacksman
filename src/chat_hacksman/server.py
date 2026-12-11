@@ -63,6 +63,7 @@ from chat_hacksman.models import (
     EventRecord,
     FeedbackCreateRequest,
     FeedbackRecord,
+    FeedbackUpdateRequest,
     HistoryRecord,
     LlmStatusResponse,
     MetaResponse,
@@ -751,6 +752,21 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             request.rating,
             request.history_id,
         )
+        return {"id": feedback_id}
+
+    @app.put("/api/feedback/{feedback_id}")
+    async def put_feedback(
+        feedback_id: int,
+        request: FeedbackUpdateRequest,
+        who: Annotated[Viewer, Depends(viewer)],
+    ) -> dict[str, int]:
+        """Changes your own grade of an answer; an admin can change anyone's."""
+        exists, owner = storage.feedback_owner(feedback_id)
+        # Someone else's feedback is treated as missing, so ids can't be probed.
+        if not exists or (not who.is_admin and owner != who.username):
+            raise HTTPException(status_code=404, detail="No such feedback")
+        storage.update_feedback(feedback_id, rating=request.rating, text=request.text)
+        logger.info("Updated feedback id=%s rating=%s", feedback_id, request.rating)
         return {"id": feedback_id}
 
     @app.delete("/api/history")

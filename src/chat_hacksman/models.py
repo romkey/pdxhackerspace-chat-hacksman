@@ -202,6 +202,13 @@ class FeedbackCreateRequest(BaseModel):
     model: str = Field(default="", max_length=200)
 
 
+class FeedbackUpdateRequest(BaseModel):
+    """A changed grade: the same answer, rated again."""
+
+    rating: Literal["up", "down"]
+    text: str = Field(default="", max_length=4000)
+
+
 class FeedbackRecord(BaseModel):
     id: int
     created_at: datetime
