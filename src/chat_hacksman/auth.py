@@ -289,7 +289,7 @@ LOGIN_PAGE = """<!doctype html>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Log in - Chat Hacksman</title>
+    <title>Log in - {app_name}</title>
     <style>
       body {{ font-family: system-ui, sans-serif; margin: 0; background: #111827;
         color: #f3f4f6; min-height: 100vh; display: grid; place-items: center; }}
@@ -310,7 +310,7 @@ LOGIN_PAGE = """<!doctype html>
   </head>
   <body>
     <main class="card">
-      <h1>Chat Hacksman</h1>
+      <h1>{app_name}</h1>
       {error}{body}
     </main>
   </body>
@@ -334,6 +334,7 @@ def login_page(
     next_path: str,
     error: str | None = None,
     local_open: bool = False,
+    app_name: str = "Chat Hacksman",
 ) -> str:
     """The login page: the single sign-on button, with the local login tucked
     under a <details> when both are on."""
@@ -348,4 +349,6 @@ def login_page(
             form = f"<details{open_attr}><summary>Local login</summary>{form}</details>"
         parts.append(form)
     error_html = f'<p class="error" role="alert">{html.escape(error)}</p>' if error else ""
-    return LOGIN_PAGE.format(error=error_html, body="\n      ".join(parts))
+    return LOGIN_PAGE.format(
+        app_name=html.escape(app_name), error=error_html, body="\n      ".join(parts)
+    )

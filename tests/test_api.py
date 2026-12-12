@@ -446,6 +446,12 @@ def test_meta_endpoint(make_client: MakeClient) -> None:
     }
 
 
+def test_meta_endpoint_uses_bot_name(make_client: MakeClient) -> None:
+    with make_client(bot_name="Hackerspace Helper") as client:
+        body = client.get("/api/meta").json()
+    assert body["app_name"] == "Hackerspace Helper"
+
+
 def test_topics_endpoint_stores_feed_records(make_client: MakeClient, mock_http: MockHttp) -> None:
     feed = {
         "interests": ["Lasers"],

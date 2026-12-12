@@ -373,6 +373,12 @@ def test_safe_next(value: str | None, expected: str) -> None:
     assert safe_next(value) == expected
 
 
+def test_login_page_shows_bot_name_escaped() -> None:
+    page = login_page(oidc_label=None, local_enabled=True, next_path="/", app_name="<b>Helper</b>")
+    assert "<title>Log in - &lt;b&gt;Helper&lt;/b&gt;</title>" in page
+    assert "<h1>&lt;b&gt;Helper&lt;/b&gt;</h1>" in page
+
+
 def test_login_page_escapes_next() -> None:
     page = login_page(oidc_label=None, local_enabled=True, next_path='/"><script>')
     assert "<script>" not in page

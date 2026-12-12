@@ -490,6 +490,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             next_path=next_path,
             error=error,
             local_open=local_open,
+            app_name=config.bot_name,
         )
         return HTMLResponse(page, status_code=status_code)
 
@@ -640,7 +641,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
 
     @app.get("/api/meta", response_model=MetaResponse)
     async def get_meta() -> MetaResponse:
-        return MetaResponse(app_name="Chat Hacksman", version=__version__, repo_url=config.repo_url)
+        return MetaResponse(app_name=config.bot_name, version=__version__, repo_url=config.repo_url)
 
     # The settings, model list, collections, timing reset and reports are
     # admins' only; the chat itself uses the saved settings for everyone.

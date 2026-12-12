@@ -12,6 +12,7 @@ as unset.
 | `APP_HOST` | `127.0.0.1` (`0.0.0.0` in the image) | Address to listen on |
 | `APP_PORT` | `8000` | Port to listen on, 1-65535 |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. An admin's debug trace includes the log lines written at this level |
+| `BOT_NAME` | `Chat Hacksman` | The name the bot goes by: the label on its answers in chat, the page title and navbar, the login page, and the default prompt ("You are Chat Hacksman, ..."). A prompt already saved in the UI keeps the name it was saved with |
 | `SPACE_TIMEZONE` | `America/Los_Angeles` | The space's IANA timezone. Each chat tells the model the local date, time, weekday and timezone in it ("Now: Monday, December 7, 2026, 3:42 PM PST"), so "today" and "this weekend" mean the space's |
 | `CHAT_HACKSMAN_DB_PATH` | `data/chat_hacksman.db` (`/data/chat_hacksman.db` in the image) | SQLite database: settings, chat history, feedback, feed events |
 | `REPO_URL` | `https://github.com/romkey/pdxhackerspace-chat-hacksman` | Link shown in the UI |
@@ -198,7 +199,7 @@ at `GET {LLM_URL}/models`, or leave it on the default.
 | `LLM_URL` | `http://localhost:8080/v1` | Base URL including `/v1`, e.g. `https://api.openai.com/v1` |
 | `LLM_API_KEY` | unset | Secret. Sent as `Authorization: Bearer ...` (chat, model list, status check) |
 | `LLM_MODEL` | unset | Model used unless one is picked in the UI. Unset: the first model the server lists, which suits `llama-server` (it serves one) |
-| `DEFAULT_SYSTEM_PROMPT` | the member bot's instructions (entering and leaving, "where is", the library) | The bot's own prompt until one is saved in the UI. It always follows the fixed answering rules in `llm.ANSWERING_RULES`, which can't be changed |
+| `DEFAULT_SYSTEM_PROMPT` | the member bot's instructions (entering and leaving, "where is", the library), introducing it by `BOT_NAME` | The bot's own prompt until one is saved in the UI. It always follows the fixed answering rules in `llm.ANSWERING_RULES`, which can't be changed |
 | `LLM_TIMEOUT_SECONDS` | `180` | Timeout for each chat request |
 | `LLM_RETRY_ATTEMPTS` | `2` | Attempts per chat request when the connection fails or times out |
 | `LLM_RETRY_BACKOFF_SECONDS` | `0.5` | Wait before retrying; the nth retry waits n times this |
