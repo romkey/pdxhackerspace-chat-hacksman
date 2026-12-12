@@ -7,6 +7,8 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-12
+
 ### Added
 
 - `BOT_NAME` (default `Chat Hacksman`): the name the bot goes by. Its
