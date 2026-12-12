@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import json
 from collections.abc import Callable
 from datetime import date, datetime
@@ -13,6 +14,7 @@ import pytest
 from chat_hacksman.events import (
     FIND_EVENTS_TOOL,
     MAX_LIMIT,
+    Edge,
     EventQuery,
     EventsError,
     EventsPage,
@@ -23,6 +25,7 @@ from chat_hacksman.events import (
     is_about_the_past,
     more_note,
     occurrence_chunk,
+    page_edge,
     parse_arguments,
     when_text,
 )
@@ -574,47 +577,171 @@ def test_find_treats_a_missing_or_odd_more_flag_as_no_more(mock_http: MockHttp) 
 
 
 def test_more_note_says_nothing_when_nothing_was_cut_off() -> None:
-    assert more_note(EventQuery(), frozenset()) == ""
+    assert more_note(EventQuery(), {}) == ""
 
 
-def test_more_note_for_past_points_further_back() -> None:
-    note = more_note(EventQuery(direction="past"), frozenset({"past"}))
-    assert "the calendar has older ones" in note
-    assert "before the earliest one here" in note
+def test_more_note_for_past_pages_back_from_the_earliest_date() -> None:
+    note = more_note(EventQuery(direction="past"), {"past": Edge(date(2026, 11, 14))})
+    assert "There are older entries on the calendar than 2026-11-14." in note
+    assert "again with direction past and end 2026-11-14" in note
     assert "later entries" not in note
     assert note.endswith("Don't tell the member the calendar stops where these do.")
 
 
-def test_more_note_for_upcoming_points_further_ahead() -> None:
-    note = more_note(EventQuery(), frozenset({"upcoming"}))
-    assert "There are later entries than these" in note
-    assert "older ones" not in note
+def test_more_note_for_upcoming_pages_on_from_the_latest_date() -> None:
+    note = more_note(EventQuery(), {"upcoming": Edge(date(2027, 1, 9))})
+    assert "There are later entries on the calendar than 2027-01-09." in note
+    assert "again with direction upcoming and start 2027-01-09" in note
+    assert "older entries" not in note
 
 
-def test_more_note_for_both_directions_says_both() -> None:
-    note = more_note(EventQuery(direction="any"), frozenset({"upcoming", "past"}))
-    assert "older ones" in note
-    assert "later entries" in note
+def test_more_note_for_any_names_each_directions_own_edge() -> None:
+    # Past entries come last in the list, so "the last one here" would be the
+    # oldest past entry; the upcoming note must use the latest upcoming date.
+    note = more_note(
+        EventQuery(direction="any"),
+        {"upcoming": Edge(date(2027, 1, 9)), "past": Edge(date(2026, 11, 14))},
+    )
+    assert "direction upcoming and start 2027-01-09" in note
+    assert "direction past and end 2026-11-14" in note
 
 
-def test_more_note_between_dates_asks_for_a_narrower_range() -> None:
+def test_more_note_between_dates_continues_from_the_edge_not_a_shorter_range() -> None:
     query = EventQuery(start=date(2025, 1, 1), end=date(2025, 12, 31))
-    note = more_note(query, frozenset({"upcoming"}))
-    assert "more entries between those dates" in note
-    assert "shorter date range" in note
+    note = more_note(query, {"upcoming": Edge(date(2025, 3, 8))})
+    assert "There are later entries between those dates than 2025-03-08." in note
+    assert "start 2025-03-08 and end 2025-12-31" in note
+    assert "shorter date range" not in note
+    past = more_note(
+        dataclasses.replace(query, direction="past"), {"past": Edge(date(2025, 10, 4))}
+    )
+    assert "start 2025-01-01 and end 2025-10-04" in past
+
+
+def test_more_note_without_dates_falls_back_to_words() -> None:
+    note = more_note(EventQuery(direction="any"), {"upcoming": None, "past": None})
+    assert "after the last upcoming one here" in note
+    assert "before the earliest past one here" in note
+
+
+def test_page_edge_is_the_earliest_past_and_the_latest_upcoming() -> None:
+    items = [
+        occurrence(starts_at="2026-11-20T19:00:00-08:00"),
+        occurrence(starts_at="2026-11-14T23:30:00-08:00"),
+        occurrence(starts_at="not a time"),
+    ]
+    assert page_edge(items, "past", PACIFIC) == Edge(date(2026, 11, 14))
+    assert page_edge(items, "upcoming", PACIFIC) == Edge(date(2026, 11, 20))
+    assert page_edge([occurrence(starts_at="")], "past", PACIFIC) is None
+
+
+def test_page_edge_knows_when_the_whole_page_is_one_day() -> None:
+    items = [
+        occurrence(starts_at="2026-12-12T10:00:00-08:00"),
+        occurrence(starts_at="2026-12-12T18:00:00-08:00"),
+    ]
+    assert page_edge(items, "upcoming", PACIFIC) == Edge(date(2026, 12, 12), whole_page=True)
+
+
+def test_more_note_steps_past_a_day_that_filled_the_page() -> None:
+    # Continuing from the same day would bring back the same page.
+    upcoming = more_note(EventQuery(), {"upcoming": Edge(date(2026, 12, 12), whole_page=True)})
+    assert "All of these are on 2026-12-12, which may have more" in upcoming
+    assert "direction upcoming, start 2026-12-12, end 2026-12-12 and limit 20" in upcoming
+    assert "direction upcoming and start 2026-12-13." in upcoming
+    assert "may repeat" not in upcoming
+    past = more_note(
+        EventQuery(direction="past"), {"past": Edge(date(2026, 12, 12), whole_page=True)}
+    )
+    assert "direction past and end 2026-12-11." in past
+
+
+def test_more_note_on_a_full_last_day_of_the_range_stays_on_that_day() -> None:
+    # Stepping past the range's last day would put start after end.
+    query = EventQuery(start=date(2026, 12, 1), end=date(2026, 12, 12))
+    note = more_note(query, {"upcoming": Edge(date(2026, 12, 12), whole_page=True)})
+    assert "start 2026-12-13" not in note
+    assert "start 2026-12-12, end 2026-12-12 and limit 20" in note
+    # Nothing in the range lies past that day, so the note doesn't say so.
+    assert "later entries" not in note
+    past = dataclasses.replace(query, direction="past")
+    note = more_note(past, {"past": Edge(date(2026, 12, 1), whole_page=True)})
+    assert "end 2026-11-30" not in note
+    assert "older entries" not in note
+    assert "direction past, start 2026-12-01, end 2026-12-01" in note
+
+
+def test_more_note_keeps_the_query_and_kind() -> None:
+    query = EventQuery(query="laser", kind="training", limit=MAX_LIMIT)
+    day = more_note(query, {"upcoming": Edge(date(2026, 12, 12), whole_page=True)})
+    assert "start 2026-12-12, end 2026-12-12, query 'laser', kind training" in day
+    assert "adding words to the query or a kind to narrow it" in day
+    assert "limit 20" not in day
+    assert "start 2026-12-13 and the same query 'laser' and kind training" in day
+    later = more_note(query, {"upcoming": Edge(date(2027, 1, 9))})
+    assert "start 2027-01-09 and the same query 'laser' and kind training" in later
+
+
+def test_more_note_keeps_a_one_sided_bound_on_the_far_side() -> None:
+    upcoming = more_note(EventQuery(end=date(2027, 3, 31)), {"upcoming": Edge(date(2027, 1, 9))})
+    assert "direction upcoming and start 2027-01-09 and end 2027-03-31" in upcoming
+    past = more_note(
+        EventQuery(direction="past", start=date(2025, 1, 1)), {"past": Edge(date(2025, 6, 7))}
+    )
+    assert "direction past and start 2025-01-01 and end 2025-06-07" in past
+    # The near-side bound is replaced by the edge, not kept.
+    ahead = more_note(EventQuery(start=date(2026, 12, 1)), {"upcoming": Edge(date(2027, 1, 9))})
+    assert "start 2026-12-01" not in ahead
 
 
 def test_tool_says_when_the_calendar_has_more(mock_http: MockHttp) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        past = request.url.params["direction"] == "past"
-        return answer(occurrence(), more=past)
+        if request.url.params["direction"] == "past":
+            return answer(occurrence(starts_at="2026-11-14T19:00:00-08:00"), more=True)
+        return answer(occurrence(), more=False)
 
     mock_http(handler)
     outcome = run("find_events", '{"direction": "any"}')
     assert len(outcome.chunks) == 2
     assert outcome.text.endswith("Don't tell the member the calendar stops where these do.")
-    assert "the calendar has older ones" in outcome.text
+    assert "older entries on the calendar than 2026-11-14" in outcome.text
     assert "later entries" not in outcome.text
+
+
+def test_tool_pages_upcoming_from_the_last_upcoming_entry(mock_http: MockHttp) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["direction"] == "past":
+            return answer(occurrence(starts_at="2026-10-01T19:00:00-07:00"))
+        return answer(
+            occurrence(starts_at="2026-12-12T14:00:00-08:00"),
+            occurrence(starts_at="2027-01-09T14:00:00-08:00"),
+            more=True,
+        )
+
+    mock_http(handler)
+    outcome = run("find_events", '{"direction": "any"}')
+    assert "direction upcoming and start 2027-01-09" in outcome.text
+    assert "2026-10-01" not in outcome.text.rsplit("</source>", 1)[1]
+
+
+def test_tool_note_after_a_widened_search_continues_the_search_that_ran(
+    mock_http: MockHttp,
+) -> None:
+    # "dorkbot" matched nothing either way, so the tool listed everything;
+    # the note must not send the model back to the subject that failed.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "q" in request.url.params:
+            return answer()
+        return answer(occurrence(starts_at="2026-12-12T14:00:00-08:00"), more=True)
+
+    mock_http(handler)
+    outcome = run("find_events", '{"query": "dorkbot", "direction": "upcoming"}')
+    note = outcome.text.rsplit("</source>", 1)[1]
+    assert "dorkbot" not in note
+    # The whole page was one day and the list already used the most a call
+    # gives, so the hint says to narrow, not to raise the limit.
+    assert "adding a query or a kind to narrow it" in note
+    assert "limit 20" not in note
 
 
 def test_tool_adds_no_note_when_everything_came_back(mock_http: MockHttp) -> None:
