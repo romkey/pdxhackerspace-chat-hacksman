@@ -14,6 +14,15 @@ described by their git tags and commit messages.
   used in the page title, navbar, footer, login page and the default
   prompt ("You are ..."). A prompt already saved in the UI is unchanged.
 
+### Fixed
+
+- When the calendar has more entries than a `find_events` call returned,
+  the note now gives the date to continue from: the latest upcoming entry
+  or the earliest past one, each direction its own. Before, with
+  `direction: any` it said to look "after the last one here", which was
+  the oldest past entry, and between two dates it suggested a shorter
+  range or a query, which brought back the same entries.
+
 ## [0.16.0] - 2026-12-11
 
 ### Added
