@@ -11,7 +11,7 @@ import logging
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from time import perf_counter
 
 # Any: the tool's arguments and EventManager's answers are untyped JSON.
@@ -351,19 +351,28 @@ class EventsPage:
 
 
 @dataclass(frozen=True, slots=True)
+class Edge:
+    """Where a cut-off page ended: the local date of its furthest entry
+    (the latest upcoming, the earliest past), and whether every entry it
+    gave with a date was on that day."""
+
+    day: date
+    whole_page: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class Found:
     """Occurrences for one find_events call. cut_off: for each direction
-    (upcoming, past) where EventManager had more than it returned, the
-    local date of the furthest entry it did return that way (the latest
-    upcoming, the earliest past), or None if no entry gave a usable date."""
+    (upcoming, past) where EventManager had more than it returned, where
+    that page ended, or None if no entry gave a usable date."""
 
     chunks: list[ContextChunk]
-    cut_off: Mapping[str, date | None] = field(default_factory=dict)
+    cut_off: Mapping[str, Edge | None] = field(default_factory=dict)
 
 
-def edge_date(items: list[dict[str, Any]], direction: str, tz: ZoneInfo) -> date | None:
-    """The local date the next page of `direction` starts from: the
-    earliest start among past entries, else the latest."""
+def page_edge(items: list[dict[str, Any]], direction: str, tz: ZoneInfo) -> Edge | None:
+    """Where the next page of `direction` starts from: the earliest start
+    among past entries, else the latest."""
     days = [
         moment.date()
         for item in items
@@ -371,34 +380,44 @@ def edge_date(items: list[dict[str, Any]], direction: str, tz: ZoneInfo) -> date
     ]
     if not days:
         return None
-    return min(days) if direction == PAST else max(days)
+    day = min(days) if direction == PAST else max(days)
+    return Edge(day, whole_page=all(other == day for other in days))
 
 
-def _more_in(query: EventQuery, direction: str, edge: date | None) -> str:
-    """How to get the entries one direction left out. A page is the
-    entries nearest one end, so the next one starts at the edge date (its
-    entries on that day may come back again)."""
+def _more_in(query: EventQuery, direction: str, edge: Edge | None) -> str:
+    """How to get the entries one direction left out, keeping whichever
+    date bound the query had on the far side. A page is the entries
+    nearest one end, so the next one starts at the edge day (its entries
+    on that day may come back again), or past it if the whole page was
+    that one day, else the same page would come back."""
     if edge is None:
         later = "after the last upcoming" if direction == UPCOMING else "before the earliest past"
         return f"To see them, call {TOOL_NAME} again with start and end dates {later} one here."
-    day = edge.isoformat()
-    if query.bounded:
-        start = query.start.isoformat() if query.start else day
-        end = query.end.isoformat() if query.end else day
-        span = (
-            f"start {day} and end {end}"
-            if direction == UPCOMING
-            else f"start {start} and end {day}"
+    step = timedelta(days=1 if direction == UPCOMING else -1)
+    near = edge.day + step if edge.whole_page else edge.day
+    if direction == UPCOMING:
+        bounds = [f"start {near.isoformat()}"] + (
+            [f"end {query.end.isoformat()}"] if query.end else []
         )
     else:
-        span = f"start {day}" if direction == UPCOMING else f"end {day}"
+        bounds = ([f"start {query.start.isoformat()}"] if query.start else []) + [
+            f"end {near.isoformat()}"
+        ]
+    day = edge.day.isoformat()
+    after = (
+        f"All of these are on {day}, which may have more: to see the rest of that day, "
+        f"call {TOOL_NAME} with start {day}, end {day} and a query or kind. "
+        if edge.whole_page
+        else ""
+    )
+    repeat = "" if edge.whole_page else f" (entries on {day} may repeat)"
     return (
-        f"To see them, call {TOOL_NAME} again with direction {direction} and {span} "
-        f"(entries on {day} may repeat)."
+        f"{after}To see them, call {TOOL_NAME} again with direction {direction} and "
+        f"{' and '.join(bounds)}{repeat}."
     )
 
 
-def more_note(query: EventQuery, cut_off: Mapping[str, date | None]) -> str:
+def more_note(query: EventQuery, cut_off: Mapping[str, Edge | None]) -> str:
     """What to tell the model when EventManager had more entries than it
     returned, so it looks again instead of taking these as all there is."""
     if not cut_off:
@@ -409,7 +428,7 @@ def more_note(query: EventQuery, cut_off: Mapping[str, date | None]) -> str:
         if direction not in cut_off:
             continue
         edge = cut_off[direction]
-        than = f" than {edge.isoformat()}" if edge else ""
+        than = f" than {edge.day.isoformat()}" if edge else ""
         notes.append(
             f"There are {which} entries {where}{than}. " + _more_in(query, direction, edge)
         )
@@ -527,7 +546,7 @@ class EventsTool:
         if not page.more:
             return Found(chunks)
         return Found(
-            chunks, {query.direction: edge_date(page.occurrences, query.direction, self.tz)}
+            chunks, {query.direction: page_edge(page.occurrences, query.direction, self.tz)}
         )
 
     async def _chunks(self, query: EventQuery) -> Found:

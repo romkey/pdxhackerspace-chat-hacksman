@@ -22,6 +22,10 @@ described by their git tags and commit messages.
   `direction: any` it said to look "after the last one here", which was
   the oldest past entry, and between two dates it suggested a shorter
   range or a query, which brought back the same entries.
+  A date bound the query had on the far side is kept, and when every
+  entry returned is on one day, the next page starts the day after, with a
+  hint to search that day by query or kind, so the same page doesn't come
+  back.
 
 ## [0.16.0] - 2026-12-11
 

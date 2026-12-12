@@ -6,14 +6,15 @@ from datetime import date, datetime
 
 # Any: EventManager's answers are JSON.
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
-from zoneinfo import ZoneInfo
 
 from chat_hacksman.events import (
     FIND_EVENTS_TOOL,
     MAX_LIMIT,
+    Edge,
     EventQuery,
     EventsError,
     EventsPage,
@@ -21,10 +22,10 @@ from chat_hacksman.events import (
     EventsService,
     EventsTool,
     ToolArgumentError,
-    edge_date,
     is_about_the_past,
     more_note,
     occurrence_chunk,
+    page_edge,
     parse_arguments,
     when_text,
 )
@@ -580,7 +581,7 @@ def test_more_note_says_nothing_when_nothing_was_cut_off() -> None:
 
 
 def test_more_note_for_past_pages_back_from_the_earliest_date() -> None:
-    note = more_note(EventQuery(direction="past"), {"past": date(2026, 11, 14)})
+    note = more_note(EventQuery(direction="past"), {"past": Edge(date(2026, 11, 14))})
     assert "There are older entries on the calendar than 2026-11-14." in note
     assert "again with direction past and end 2026-11-14" in note
     assert "later entries" not in note
@@ -588,7 +589,7 @@ def test_more_note_for_past_pages_back_from_the_earliest_date() -> None:
 
 
 def test_more_note_for_upcoming_pages_on_from_the_latest_date() -> None:
-    note = more_note(EventQuery(), {"upcoming": date(2027, 1, 9)})
+    note = more_note(EventQuery(), {"upcoming": Edge(date(2027, 1, 9))})
     assert "There are later entries on the calendar than 2027-01-09." in note
     assert "again with direction upcoming and start 2027-01-09" in note
     assert "older entries" not in note
@@ -599,7 +600,7 @@ def test_more_note_for_any_names_each_directions_own_edge() -> None:
     # oldest past entry; the upcoming note must use the latest upcoming date.
     note = more_note(
         EventQuery(direction="any"),
-        {"upcoming": date(2027, 1, 9), "past": date(2026, 11, 14)},
+        {"upcoming": Edge(date(2027, 1, 9)), "past": Edge(date(2026, 11, 14))},
     )
     assert "direction upcoming and start 2027-01-09" in note
     assert "direction past and end 2026-11-14" in note
@@ -607,11 +608,13 @@ def test_more_note_for_any_names_each_directions_own_edge() -> None:
 
 def test_more_note_between_dates_continues_from_the_edge_not_a_shorter_range() -> None:
     query = EventQuery(start=date(2025, 1, 1), end=date(2025, 12, 31))
-    note = more_note(query, {"upcoming": date(2025, 3, 8)})
+    note = more_note(query, {"upcoming": Edge(date(2025, 3, 8))})
     assert "There are later entries between those dates than 2025-03-08." in note
     assert "start 2025-03-08 and end 2025-12-31" in note
     assert "shorter date range" not in note
-    past = more_note(dataclasses.replace(query, direction="past"), {"past": date(2025, 10, 4)})
+    past = more_note(
+        dataclasses.replace(query, direction="past"), {"past": Edge(date(2025, 10, 4))}
+    )
     assert "start 2025-01-01 and end 2025-10-04" in past
 
 
@@ -621,15 +624,48 @@ def test_more_note_without_dates_falls_back_to_words() -> None:
     assert "before the earliest past one here" in note
 
 
-def test_edge_date_is_the_earliest_past_and_the_latest_upcoming() -> None:
+def test_page_edge_is_the_earliest_past_and_the_latest_upcoming() -> None:
     items = [
         occurrence(starts_at="2026-11-20T19:00:00-08:00"),
         occurrence(starts_at="2026-11-14T23:30:00-08:00"),
         occurrence(starts_at="not a time"),
     ]
-    assert edge_date(items, "past", PACIFIC) == date(2026, 11, 14)
-    assert edge_date(items, "upcoming", PACIFIC) == date(2026, 11, 20)
-    assert edge_date([occurrence(starts_at="")], "past", PACIFIC) is None
+    assert page_edge(items, "past", PACIFIC) == Edge(date(2026, 11, 14))
+    assert page_edge(items, "upcoming", PACIFIC) == Edge(date(2026, 11, 20))
+    assert page_edge([occurrence(starts_at="")], "past", PACIFIC) is None
+
+
+def test_page_edge_knows_when_the_whole_page_is_one_day() -> None:
+    items = [
+        occurrence(starts_at="2026-12-12T10:00:00-08:00"),
+        occurrence(starts_at="2026-12-12T18:00:00-08:00"),
+    ]
+    assert page_edge(items, "upcoming", PACIFIC) == Edge(date(2026, 12, 12), whole_page=True)
+
+
+def test_more_note_steps_past_a_day_that_filled_the_page() -> None:
+    # Continuing from the same day would bring back the same page.
+    upcoming = more_note(EventQuery(), {"upcoming": Edge(date(2026, 12, 12), whole_page=True)})
+    assert "All of these are on 2026-12-12, which may have more" in upcoming
+    assert "start 2026-12-12, end 2026-12-12 and a query or kind" in upcoming
+    assert "direction upcoming and start 2026-12-13." in upcoming
+    assert "may repeat" not in upcoming
+    past = more_note(
+        EventQuery(direction="past"), {"past": Edge(date(2026, 12, 12), whole_page=True)}
+    )
+    assert "direction past and end 2026-12-11." in past
+
+
+def test_more_note_keeps_a_one_sided_bound_on_the_far_side() -> None:
+    upcoming = more_note(EventQuery(end=date(2027, 3, 31)), {"upcoming": Edge(date(2027, 1, 9))})
+    assert "direction upcoming and start 2027-01-09 and end 2027-03-31" in upcoming
+    past = more_note(
+        EventQuery(direction="past", start=date(2025, 1, 1)), {"past": Edge(date(2025, 6, 7))}
+    )
+    assert "direction past and start 2025-01-01 and end 2025-06-07" in past
+    # The near-side bound is replaced by the edge, not kept.
+    ahead = more_note(EventQuery(start=date(2026, 12, 1)), {"upcoming": Edge(date(2027, 1, 9))})
+    assert "start 2026-12-01" not in ahead
 
 
 def test_tool_says_when_the_calendar_has_more(mock_http: MockHttp) -> None:
