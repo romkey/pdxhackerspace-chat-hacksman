@@ -384,17 +384,46 @@ def page_edge(items: list[dict[str, Any]], direction: str, tz: ZoneInfo) -> Edge
     return Edge(day, whole_page=all(other == day for other in days))
 
 
+def _same_day(query: EventQuery, direction: str, day: date) -> str:
+    """How to see the rest of one day that filled a page: the same search
+    on just that day, with the most entries a call can give, else
+    narrowed."""
+    kept = [f"direction {direction}", f"start {day.isoformat()}", f"end {day.isoformat()}"]
+    if query.query:
+        kept.append(f"query {query.query!r}")
+    if query.kind:
+        kept.append(f"kind {query.kind}")
+    if query.limit < MAX_LIMIT:
+        how = f"call {TOOL_NAME} again with {', '.join(kept)} and limit {MAX_LIMIT}"
+    else:
+        how = (
+            f"call {TOOL_NAME} again with {', '.join(kept)}, adding words to the query "
+            "or a kind to narrow it"
+        )
+    return (
+        f"All of these are on {day.isoformat()}, which may have more: to see the "
+        f"rest of that day, {how}."
+    )
+
+
 def _more_in(query: EventQuery, direction: str, edge: Edge | None) -> str:
-    """How to get the entries one direction left out, keeping whichever
-    date bound the query had on the far side. A page is the entries
-    nearest one end, so the next one starts at the edge day (its entries
-    on that day may come back again), or past it if the whole page was
-    that one day, else the same page would come back."""
+    """How to get the entries one direction left out, keeping the query's
+    subject and whichever date bound it had on the far side. A page is
+    the entries nearest one end, so the next one starts at the edge day
+    (its entries on that day may come back again), or past it if the
+    whole page was that one day, else the same page would come back."""
     if edge is None:
         later = "after the last upcoming" if direction == UPCOMING else "before the earliest past"
         return f"To see them, call {TOOL_NAME} again with start and end dates {later} one here."
-    step = timedelta(days=1 if direction == UPCOMING else -1)
-    near = edge.day + step if edge.whole_page else edge.day
+    if not edge.whole_page:
+        near = edge.day
+    else:
+        near = edge.day + timedelta(days=1 if direction == UPCOMING else -1)
+        far = query.end if direction == UPCOMING else query.start
+        beyond = far is not None and (near > far if direction == UPCOMING else near < far)
+        if beyond:
+            # That day is the end of the range: the rest is on it.
+            return _same_day(query, direction, edge.day)
     if direction == UPCOMING:
         bounds = [f"start {near.isoformat()}"] + (
             [f"end {query.end.isoformat()}"] if query.end else []
@@ -403,16 +432,15 @@ def _more_in(query: EventQuery, direction: str, edge: Edge | None) -> str:
         bounds = ([f"start {query.start.isoformat()}"] if query.start else []) + [
             f"end {near.isoformat()}"
         ]
+    if query.query:
+        bounds.append(f"the same query {query.query!r}")
+    if query.kind:
+        bounds.append(f"kind {query.kind}")
     day = edge.day.isoformat()
-    after = (
-        f"All of these are on {day}, which may have more: to see the rest of that day, "
-        f"call {TOOL_NAME} with start {day}, end {day} and a query or kind. "
-        if edge.whole_page
-        else ""
-    )
+    before = _same_day(query, direction, edge.day) + " " if edge.whole_page else ""
     repeat = "" if edge.whole_page else f" (entries on {day} may repeat)"
     return (
-        f"{after}To see them, call {TOOL_NAME} again with direction {direction} and "
+        f"{before}To see the rest, call {TOOL_NAME} again with direction {direction} and "
         f"{' and '.join(bounds)}{repeat}."
     )
 

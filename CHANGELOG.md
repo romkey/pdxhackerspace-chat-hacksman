@@ -24,8 +24,10 @@ described by their git tags and commit messages.
   range or a query, which brought back the same entries.
   A date bound the query had on the far side is kept, and when every
   entry returned is on one day, the next page starts the day after, with a
-  hint to search that day by query or kind, so the same page doesn't come
-  back.
+  hint to search that day again with the most entries a call gives (or
+  narrowed, if it already did), so the same page doesn't come back. If
+  that day is the end of the range, only the hint is given. The query and
+  kind carry over to every suggested call.
 
 ## [0.16.0] - 2026-12-11
 

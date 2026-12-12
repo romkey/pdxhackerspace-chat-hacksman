@@ -647,13 +647,36 @@ def test_more_note_steps_past_a_day_that_filled_the_page() -> None:
     # Continuing from the same day would bring back the same page.
     upcoming = more_note(EventQuery(), {"upcoming": Edge(date(2026, 12, 12), whole_page=True)})
     assert "All of these are on 2026-12-12, which may have more" in upcoming
-    assert "start 2026-12-12, end 2026-12-12 and a query or kind" in upcoming
+    assert "direction upcoming, start 2026-12-12, end 2026-12-12 and limit 20" in upcoming
     assert "direction upcoming and start 2026-12-13." in upcoming
     assert "may repeat" not in upcoming
     past = more_note(
         EventQuery(direction="past"), {"past": Edge(date(2026, 12, 12), whole_page=True)}
     )
     assert "direction past and end 2026-12-11." in past
+
+
+def test_more_note_on_a_full_last_day_of_the_range_stays_on_that_day() -> None:
+    # Stepping past the range's last day would put start after end.
+    query = EventQuery(start=date(2026, 12, 1), end=date(2026, 12, 12))
+    note = more_note(query, {"upcoming": Edge(date(2026, 12, 12), whole_page=True)})
+    assert "start 2026-12-13" not in note
+    assert "start 2026-12-12, end 2026-12-12 and limit 20" in note
+    past = dataclasses.replace(query, direction="past")
+    note = more_note(past, {"past": Edge(date(2026, 12, 1), whole_page=True)})
+    assert "end 2026-11-30" not in note
+    assert "direction past, start 2026-12-01, end 2026-12-01" in note
+
+
+def test_more_note_keeps_the_query_and_kind() -> None:
+    query = EventQuery(query="laser", kind="training", limit=MAX_LIMIT)
+    day = more_note(query, {"upcoming": Edge(date(2026, 12, 12), whole_page=True)})
+    assert "start 2026-12-12, end 2026-12-12, query 'laser', kind training" in day
+    assert "adding words to the query or a kind to narrow it" in day
+    assert "limit 20" not in day
+    assert "start 2026-12-13 and the same query 'laser' and kind training" in day
+    later = more_note(query, {"upcoming": Edge(date(2027, 1, 9))})
+    assert "start 2027-01-09 and the same query 'laser' and kind training" in later
 
 
 def test_more_note_keeps_a_one_sided_bound_on_the_far_side() -> None:
