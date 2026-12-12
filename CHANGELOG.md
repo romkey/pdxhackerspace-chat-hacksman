@@ -27,7 +27,8 @@ described by their git tags and commit messages.
   hint to search that day again with the most entries a call gives (or
   narrowed, if it already did), so the same page doesn't come back. If
   that day is the end of the range, only the hint is given. The query and
-  kind carry over to every suggested call.
+  kind carry over to every suggested call; after a search widened
+  because nothing matched, the note follows the search that ran instead.
 
 ## [0.16.0] - 2026-12-11
 

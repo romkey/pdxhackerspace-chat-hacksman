@@ -662,9 +662,12 @@ def test_more_note_on_a_full_last_day_of_the_range_stays_on_that_day() -> None:
     note = more_note(query, {"upcoming": Edge(date(2026, 12, 12), whole_page=True)})
     assert "start 2026-12-13" not in note
     assert "start 2026-12-12, end 2026-12-12 and limit 20" in note
+    # Nothing in the range lies past that day, so the note doesn't say so.
+    assert "later entries" not in note
     past = dataclasses.replace(query, direction="past")
     note = more_note(past, {"past": Edge(date(2026, 12, 1), whole_page=True)})
     assert "end 2026-11-30" not in note
+    assert "older entries" not in note
     assert "direction past, start 2026-12-01, end 2026-12-01" in note
 
 
@@ -719,6 +722,26 @@ def test_tool_pages_upcoming_from_the_last_upcoming_entry(mock_http: MockHttp) -
     outcome = run("find_events", '{"direction": "any"}')
     assert "direction upcoming and start 2027-01-09" in outcome.text
     assert "2026-10-01" not in outcome.text.rsplit("</source>", 1)[1]
+
+
+def test_tool_note_after_a_widened_search_continues_the_search_that_ran(
+    mock_http: MockHttp,
+) -> None:
+    # "dorkbot" matched nothing either way, so the tool listed everything;
+    # the note must not send the model back to the subject that failed.
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "q" in request.url.params:
+            return answer()
+        return answer(occurrence(starts_at="2026-12-12T14:00:00-08:00"), more=True)
+
+    mock_http(handler)
+    outcome = run("find_events", '{"query": "dorkbot", "direction": "upcoming"}')
+    note = outcome.text.rsplit("</source>", 1)[1]
+    assert "dorkbot" not in note
+    # The whole page was one day and the list already used the most a call
+    # gives, so the hint says to narrow, not to raise the limit.
+    assert "adding a query or a kind to narrow it" in note
+    assert "limit 20" not in note
 
 
 def test_tool_adds_no_note_when_everything_came_back(mock_http: MockHttp) -> None:

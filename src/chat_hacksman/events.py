@@ -396,8 +396,9 @@ def _same_day(query: EventQuery, direction: str, day: date) -> str:
     if query.limit < MAX_LIMIT:
         how = f"call {TOOL_NAME} again with {', '.join(kept)} and limit {MAX_LIMIT}"
     else:
+        narrower = "words to the query" if query.query else "a query"
         how = (
-            f"call {TOOL_NAME} again with {', '.join(kept)}, adding words to the query "
+            f"call {TOOL_NAME} again with {', '.join(kept)}, adding {narrower} "
             "or a kind to narrow it"
         )
     return (
@@ -412,9 +413,15 @@ def _more_in(query: EventQuery, direction: str, edge: Edge | None) -> str:
     the entries nearest one end, so the next one starts at the edge day
     (its entries on that day may come back again), or past it if the
     whole page was that one day, else the same page would come back."""
+    which = "later" if direction == UPCOMING else "older"
+    where = "between those dates" if query.bounded else "on the calendar"
     if edge is None:
         later = "after the last upcoming" if direction == UPCOMING else "before the earliest past"
-        return f"To see them, call {TOOL_NAME} again with start and end dates {later} one here."
+        return (
+            f"There are {which} entries {where}. To see them, call {TOOL_NAME} again "
+            f"with start and end dates {later} one here."
+        )
+    header = f"There are {which} entries {where} than {edge.day.isoformat()}. "
     if not edge.whole_page:
         near = edge.day
     else:
@@ -440,8 +447,8 @@ def _more_in(query: EventQuery, direction: str, edge: Edge | None) -> str:
     before = _same_day(query, direction, edge.day) + " " if edge.whole_page else ""
     repeat = "" if edge.whole_page else f" (entries on {day} may repeat)"
     return (
-        f"{before}To see the rest, call {TOOL_NAME} again with direction {direction} and "
-        f"{' and '.join(bounds)}{repeat}."
+        f"{header}{before}To see the rest, call {TOOL_NAME} again with direction "
+        f"{direction} and {' and '.join(bounds)}{repeat}."
     )
 
 
@@ -450,16 +457,11 @@ def more_note(query: EventQuery, cut_off: Mapping[str, Edge | None]) -> str:
     returned, so it looks again instead of taking these as all there is."""
     if not cut_off:
         return ""
-    where = "between those dates" if query.bounded else "on the calendar"
-    notes = []
-    for direction, which in ((PAST, "older"), (UPCOMING, "later")):
-        if direction not in cut_off:
-            continue
-        edge = cut_off[direction]
-        than = f" than {edge.day.isoformat()}" if edge else ""
-        notes.append(
-            f"There are {which} entries {where}{than}. " + _more_in(query, direction, edge)
-        )
+    notes = [
+        _more_in(query, direction, cut_off[direction])
+        for direction in (PAST, UPCOMING)
+        if direction in cut_off
+    ]
     notes.append("Don't tell the member the calendar stops where these do.")
     return "\n\n" + " ".join(notes)
 
@@ -590,33 +592,40 @@ class EventsTool:
         past = await self._ask(replace(query, direction=PAST))
         return Found(upcoming.chunks + past.chunks, {**upcoming.cut_off, **past.cut_off})
 
-    async def _widened(self, query: EventQuery) -> tuple[Found, str]:
+    async def _widened(self, query: EventQuery) -> tuple[Found, str, EventQuery]:
         """What to offer when nothing matched query.query: the same subject
         in the other direction, else the nearest entries for the model to
-        pick from. With the note that says which."""
+        pick from. With the note that says which, and the query that found
+        them (what any more-entries note must continue from)."""
         subject = query.query
         if not query.bounded and query.direction != ANY:
             other = PAST if query.direction == UPCOMING else UPCOMING
-            found = await self._ask(replace(query, direction=other))
+            flipped = replace(query, direction=other)
+            found = await self._ask(flipped)
             if found.chunks:
                 which, missing = (
                     ("most recent past", "upcoming") if other == PAST else ("upcoming", "past")
                 )
-                return found, (
+                return (
+                    found,
                     f"Nothing {missing} on the calendar matched {subject!r}. These are "
                     f"the {which} entries that do: say there is nothing {missing}, then "
-                    "give these if they help.\n\n"
+                    "give these if they help.\n\n",
+                    flipped,
                 )
         # The words may not match the title; let the model pick instead.
-        found = await self._chunks(replace(query, query=None, limit=MAX_LIMIT))
+        everything = replace(query, query=None, limit=MAX_LIMIT)
+        found = await self._chunks(everything)
         entries = (
             "entries between those dates"
             if query.bounded
             else f"nearest {WINDOW_WORDS[query.direction]} entries"
         )
-        return found, (
+        return (
+            found,
             f"Nothing on the calendar matched {subject!r} by name. These are the "
-            f"{entries}: use the ones that are about it, or say none are.\n\n"
+            f"{entries}: use the ones that are about it, or say none are.\n\n",
+            everything,
         )
 
     async def run(self, name: str, arguments: str, first_id: int) -> ToolOutcome:
@@ -642,7 +651,7 @@ class EventsTool:
         try:
             found = await self._chunks(query)
             if not found.chunks and query.query:
-                found, note = await self._widened(query)
+                found, note, query = await self._widened(query)
         except EventsRequestError as exc:
             return ToolOutcome(f"The calendar refused the query: {exc}. Fix it and try again.")
         except EventsError as exc:
