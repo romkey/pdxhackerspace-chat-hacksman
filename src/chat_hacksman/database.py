@@ -143,6 +143,8 @@ class PostgresDatabase(Database):
 
     @contextmanager
     def connect(self) -> Iterator[Connection]:
+        # psycopg 3's with block commits or rolls back, then closes the
+        # connection (psycopg 2's didn't close it).
         with psycopg.connect(
             self.url,
             row_factory=dict_row,

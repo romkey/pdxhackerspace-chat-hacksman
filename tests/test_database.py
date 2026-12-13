@@ -139,3 +139,18 @@ def test_copies_starting_together_migrate_once(database_settings: Settings) -> N
     with PostgresDatabase(url).connect() as conn:
         rows = conn.execute("SELECT version FROM schema_version").fetchall()
     assert rows == [{"version": SCHEMA_VERSION}]
+
+
+def test_postgres_connections_are_closed(database_settings: Settings) -> None:
+    if not database_settings.database_url:
+        pytest.skip("PostgreSQL only")
+    database = PostgresDatabase(database_settings.database_url)
+    storage = Storage(database, AppSettings(system_prompt="x"))
+    for _ in range(5):
+        _append(storage)
+        storage.get_history()
+    with database.connect() as conn:
+        row = conn.execute(
+            "SELECT count(*) AS n FROM pg_stat_activity WHERE datname = current_database()"
+        ).fetchone()
+    assert row == {"n": 1}  # only this one
