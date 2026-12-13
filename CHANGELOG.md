@@ -7,6 +7,8 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-13
+
 ### Added
 
 - PostgreSQL: set `DATABASE_URL` (`postgresql://user:password@host/db`)
