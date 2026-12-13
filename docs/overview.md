@@ -5,7 +5,8 @@ RAG pipeline's member collections in Qdrant (`hs_member`, `hs_catalog`), with ci
 It follows plans 00 (shared architecture) and 21 (chatbots) of the RAG pipeline.
 **Runs as:** HTTP service (FastAPI + uvicorn) on port 8000; `chat-hacksman`.
 **Talks to:** an OpenAI-compatible chat API (`LLM_URL`), an OpenAI-compatible embeddings
-API, an optional reranker, Qdrant, the topics/events JSON feed, SQLite (local file), optionally
+API, an optional reranker, Qdrant, the topics/events JSON feed, SQLite (local file) or
+PostgreSQL (`DATABASE_URL`), optionally
 an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
 
 ## Files
@@ -29,8 +30,12 @@ an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
   loop (`ToolRunner`); `citations`.
 - `docs/plans/`: plans for work in progress (time and events, EventManager's API).
 - `src/chat_hacksman/timing.py`: `StageTimer`: one chat's milliseconds per stage. The
-  running per-stage tally (`/api/timings`) and each saved chat's timings are in SQLite.
-- `src/chat_hacksman/storage.py`: `Storage`: SQLite schema and queries.
+  running per-stage tally (`/api/timings`) and each saved chat's timings are in the database.
+- `src/chat_hacksman/database.py`: `SqliteDatabase`, `PostgresDatabase` (psycopg 3):
+  connections that run the same SQL (`?` placeholders) and return rows as dicts.
+- `src/chat_hacksman/migrations.py`: the schema and its versions for each database;
+  `migrate`, run by `Storage` at startup.
+- `src/chat_hacksman/storage.py`: `Storage`: the queries, written once for both.
 - `src/chat_hacksman/topics.py`: `TopicsService`: fetch and cache the feed.
 - `src/chat_hacksman/events.py`: `EventsTool`: the `find_events` tool over EventManager's
   query API (`EventsService`), upcoming, past or both; occurrences become numbered sources, and the model is told
@@ -49,10 +54,14 @@ an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
 
 - All configuration from environment variables; see docs/configuration.md.
 - Nothing reads the environment except `Settings.from_env()`, called in `main()`.
+- SQL in `storage.py` runs on SQLite and PostgreSQL: `?` placeholders, no `%`,
+  `RETURNING id` for new rows, `CASE` instead of either one's own functions. Tests
+  that take `make_client` or `database` run on both (PostgreSQL when
+  `TEST_DATABASE_URL` is set, as in CI and docker-compose.test.yaml).
 - Tests make no real network calls; fake httpx with `mock_http`.
 - Tier is enforced by what the bot can read (its collections and Qdrant key) and the
   `tier` filter, never by the prompt alone.
-- Login: one local account and/or OIDC single sign-on (Authentik); sessions in SQLite.
+- Login: one local account and/or OIDC single sign-on (Authentik); sessions in the database.
   Chats and feedback are saved with the username. Members see their own; admins
   (the local account, `OIDC_ADMIN_GROUP` members) see everyone's and the users list
   and own the settings. Enforced in the endpoints (`viewer`/`admin` dependencies in

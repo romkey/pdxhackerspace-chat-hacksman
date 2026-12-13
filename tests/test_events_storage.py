@@ -2,16 +2,17 @@ import json
 import sqlite3
 from pathlib import Path
 
+from chat_hacksman.database import Database, SqliteDatabase
+from chat_hacksman.migrations import OLD_DEFAULT_SYSTEM_PROMPT, SCHEMA_VERSION
 from chat_hacksman.models import AppSettings
-from chat_hacksman.storage import OLD_DEFAULT_SYSTEM_PROMPT, SCHEMA_VERSION, Storage
+from chat_hacksman.storage import Storage
 
 
-def test_storage_upsert_and_get_events(tmp_path: Path) -> None:
-    db_path = str(tmp_path / "events.db")
+def test_storage_upsert_and_get_events(database: Database) -> None:
     settings = AppSettings(
         system_prompt="test",
     )
-    storage = Storage(db_path=db_path, default_settings=settings)
+    storage = Storage(database, default_settings=settings)
     events = [
         {
             "id": 10,
@@ -33,12 +34,11 @@ def test_storage_upsert_and_get_events(tmp_path: Path) -> None:
     assert loaded[0].title == "Dorkbot"
 
 
-def test_storage_upsert_and_get_occurrences(tmp_path: Path) -> None:
-    db_path = str(tmp_path / "occurrences.db")
+def test_storage_upsert_and_get_occurrences(database: Database) -> None:
     settings = AppSettings(
         system_prompt="test",
     )
-    storage = Storage(db_path=db_path, default_settings=settings)
+    storage = Storage(database, default_settings=settings)
     occurrences = [
         {
             "id": 101,
@@ -62,12 +62,11 @@ def test_storage_upsert_and_get_occurrences(tmp_path: Path) -> None:
     assert loaded[0].event_id == 16
 
 
-def test_storage_history_links_chat_to_prompt_history(tmp_path: Path) -> None:
-    db_path = str(tmp_path / "history-prompts.db")
+def test_storage_history_links_chat_to_prompt_history(database: Database) -> None:
     settings = AppSettings(
         system_prompt="test",
     )
-    storage = Storage(db_path=db_path, default_settings=settings)
+    storage = Storage(database, default_settings=settings)
 
     first_id = storage.append_history(
         provider="openai",
@@ -120,7 +119,9 @@ def test_version_1_settings_lose_the_old_provider_fields(tmp_path: Path) -> None
         conn.execute("PRAGMA user_version = 1")
     conn.close()
 
-    storage = Storage(db_path=db_path, default_settings=AppSettings(system_prompt="default"))
+    storage = Storage(
+        SqliteDatabase(db_path), default_settings=AppSettings(system_prompt="default")
+    )
     settings = storage.get_settings()
     assert settings.model == ""
     assert settings.system_prompt == "kept"
@@ -139,13 +140,15 @@ def test_version_1_settings_lose_the_old_provider_fields(tmp_path: Path) -> None
 
     # Settings saved after the migration are left alone on the next start.
     storage.save_settings(settings.model_copy(update={"model": "picked"}))
-    reopened = Storage(db_path=db_path, default_settings=AppSettings(system_prompt="default"))
+    reopened = Storage(
+        SqliteDatabase(db_path), default_settings=AppSettings(system_prompt="default")
+    )
     assert reopened.get_settings().model == "picked"
 
 
 def test_version_2_drops_the_old_default_prompt_and_adds_answer_columns(tmp_path: Path) -> None:
     db_path = tmp_path / "v2.db"
-    Storage(db_path=db_path, default_settings=AppSettings(system_prompt="x"))
+    Storage(SqliteDatabase(db_path), default_settings=AppSettings(system_prompt="x"))
     with sqlite3.connect(db_path) as conn:
         conn.execute("ALTER TABLE chat_history DROP COLUMN doc_ids_json")
         conn.execute("ALTER TABLE chat_history DROP COLUMN topics_json")
@@ -156,7 +159,9 @@ def test_version_2_drops_the_old_default_prompt_and_adds_answer_columns(tmp_path
         conn.execute("PRAGMA user_version = 2")
     conn.close()
 
-    storage = Storage(db_path=db_path, default_settings=AppSettings(system_prompt="member bot"))
+    storage = Storage(
+        SqliteDatabase(db_path), default_settings=AppSettings(system_prompt="member bot")
+    )
     settings = storage.get_settings()
     assert settings.system_prompt == "member bot"
     assert settings.enabled_rag_collections == []
@@ -190,7 +195,7 @@ def _append(storage: Storage, **extra: object) -> int:
 
 def test_version_3_adds_timings_to_saved_chats(tmp_path: Path) -> None:
     db_path = tmp_path / "v3.db"
-    _append(Storage(db_path=db_path, default_settings=AppSettings(system_prompt="x")))
+    _append(Storage(SqliteDatabase(db_path), default_settings=AppSettings(system_prompt="x")))
     with sqlite3.connect(db_path) as conn:
         conn.execute("ALTER TABLE chat_history DROP COLUMN timings_json")
         conn.execute("DROP TABLE chat_timing_stats")
@@ -198,7 +203,7 @@ def test_version_3_adds_timings_to_saved_chats(tmp_path: Path) -> None:
         conn.execute("PRAGMA user_version = 3")
     conn.close()
 
-    storage = Storage(db_path=db_path, default_settings=AppSettings(system_prompt="x"))
+    storage = Storage(SqliteDatabase(db_path), default_settings=AppSettings(system_prompt="x"))
     _append(storage, timings={"qdrant": 12.5, "total": 40.0})
     newer, older = storage.get_history()
     assert newer.timings == {"qdrant": 12.5, "total": 40.0}
@@ -206,10 +211,9 @@ def test_version_3_adds_timings_to_saved_chats(tmp_path: Path) -> None:
     assert storage.get_timing_stats().chats == 0
 
 
-def test_timing_tally_survives_a_restart_and_resets(tmp_path: Path) -> None:
-    db_path = tmp_path / "timings.db"
+def test_timing_tally_survives_a_restart_and_resets(database: Database) -> None:
     settings = AppSettings(system_prompt="x")
-    storage = Storage(db_path=db_path, default_settings=settings)
+    storage = Storage(database, default_settings=settings)
     assert storage.get_timing_stats().model_dump() == {
         "chats": 0,
         "errors": 0,
@@ -219,7 +223,7 @@ def test_timing_tally_survives_a_restart_and_resets(tmp_path: Path) -> None:
     storage.record_timings({"qdrant": 10.0, "total": 30.0})
     storage.record_timings({"rerank": 5.0, "qdrant": 20.0, "total": 40.0}, error=True)
 
-    stats = Storage(db_path=db_path, default_settings=settings).get_timing_stats()
+    stats = Storage(database, default_settings=settings).get_timing_stats()
 
     assert (stats.chats, stats.errors) == (2, 1)
     assert stats.since is not None

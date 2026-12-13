@@ -1,4 +1,5 @@
 import dataclasses
+import os
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -8,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from chat_hacksman.config import Settings
+from chat_hacksman.database import Database, PostgresDatabase, SqliteDatabase
 from chat_hacksman.rag import RagService
 from chat_hacksman.server import create_app
 
@@ -23,14 +25,43 @@ def slack_directory(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(RagService, "slack_channels", lambda self: None)
 
 
+# A PostgreSQL database the tests may empty; without it, the PostgreSQL
+# half of the database tests is skipped. CI and docker-compose.test.yaml set it.
+TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL", "").strip()
+
+
+@pytest.fixture(params=["sqlite", "postgres"])
+def database_settings(request: pytest.FixtureRequest, tmp_path: Path) -> Settings:
+    """Settings for an empty database: a new SQLite file, or the test
+    PostgreSQL database with every table dropped. Tests that use a
+    database run once on each."""
+    if request.param == "sqlite":
+        return Settings(db_path=tmp_path / "chat_hacksman.db")
+    if not TEST_DATABASE_URL:
+        pytest.skip("TEST_DATABASE_URL isn't set")
+    with PostgresDatabase(TEST_DATABASE_URL).connect() as conn:
+        conn.execute("DROP SCHEMA public CASCADE")
+        conn.execute("CREATE SCHEMA public")
+    return Settings(db_path=tmp_path / "unused.db", database_url=TEST_DATABASE_URL)
+
+
 @pytest.fixture
-def make_client(tmp_path: Path) -> Iterator[MakeClient]:
-    """Builds a TestClient for an app with its own database; keyword
-    arguments override Settings fields."""
+def database(database_settings: Settings) -> Database:
+    """An empty database, SQLite or PostgreSQL, not yet migrated."""
+    if database_settings.database_url:
+        return PostgresDatabase(database_settings.database_url)
+    return SqliteDatabase(database_settings.db_path)
+
+
+@pytest.fixture
+def make_client(database_settings: Settings) -> Iterator[MakeClient]:
+    """Builds a TestClient for an app with its own database (SQLite or
+    PostgreSQL; the clients a test makes share it); keyword arguments
+    override Settings fields."""
     clients: list[TestClient] = []
 
     def make(**overrides: Any) -> TestClient:  # Any: Settings fields have mixed types.
-        settings = dataclasses.replace(Settings(db_path=tmp_path / "chat_hacksman.db"), **overrides)
+        settings = dataclasses.replace(database_settings, **overrides)
         client = TestClient(create_app(settings))
         clients.append(client)
         return client

@@ -17,9 +17,14 @@ services:
         required: false
     ports:
       - "8000:8000"
-    # Chat history, settings and the events feed (SQLite).
+    # Chat history, settings and the events feed (SQLite). Unused with
+    # DATABASE_URL (PostgreSQL), but harmless.
     volumes:
       - chat-hacksman-data:/data
+    # With the db service below:
+    # depends_on:
+    #   db:
+    #     condition: service_healthy
     healthcheck:
       test:
         - CMD
@@ -39,6 +44,25 @@ services:
     security_opt:
       - no-new-privileges:true
 
+  # Optional PostgreSQL instead of SQLite. Set POSTGRES_USER,
+  # POSTGRES_PASSWORD, POSTGRES_DB and the matching
+  # DATABASE_URL=postgresql://USER:PASSWORD@db:5432/DB in .env, and uncomment
+  # depends_on above. The app creates the tables when it starts. Back up
+  # with: docker compose -f docker-compose.prod.yaml exec db pg_dump -U USER DB
+  # db:
+  #   image: postgres:19-trixie
+  #   restart: unless-stopped
+  #   env_file:
+  #     - path: .env
+  #       required: false
+  #   volumes:
+  #     - db-data:/var/lib/postgresql
+  #   healthcheck:
+  #     test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+  #     interval: 10s
+  #     timeout: 5s
+  #     retries: 5
+
   # Optional local Qdrant, if you don't already run one. Set
   # QDRANT_URL=http://qdrant:6333 in .env.
   # qdrant:
@@ -49,4 +73,5 @@ services:
 
 volumes:
   chat-hacksman-data:
+  # db-data:
   # qdrant-data:

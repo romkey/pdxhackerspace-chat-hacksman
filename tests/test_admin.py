@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 from chat_hacksman.auth import groups_from_claims
 from chat_hacksman.config import Settings
+from chat_hacksman.database import SqliteDatabase
 from chat_hacksman.llm import LlmResult, LlmService, StreamState
 from chat_hacksman.models import AppSettings
 from chat_hacksman.server import INTERRUPTED_NOTE, create_app
@@ -238,7 +239,7 @@ def test_history_and_feedback_survive_a_restart(
 def test_schema_4_database_gains_usernames(tmp_path: Path) -> None:
     db = tmp_path / "old.db"
     defaults = AppSettings(system_prompt="x")
-    storage = Storage(db, defaults)
+    storage = Storage(SqliteDatabase(db), defaults)
     storage.append_history(
         provider="openai",
         model="m",
@@ -260,7 +261,7 @@ def test_schema_4_database_gains_usernames(tmp_path: Path) -> None:
         conn.execute("PRAGMA user_version = 4")
     conn.close()
 
-    migrated = Storage(db, defaults)
+    migrated = Storage(SqliteDatabase(db), defaults)
     [row] = migrated.get_history()
     assert row.question == "old question"
     assert row.username is None

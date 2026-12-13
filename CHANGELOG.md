@@ -7,6 +7,22 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+### Added
+
+- PostgreSQL: set `DATABASE_URL` (`postgresql://user:password@host/db`)
+  to keep everything there instead of in the SQLite file. A new database
+  starts empty; nothing is copied from SQLite. SQLite is still the default.
+- The schema is created and migrated when the app starts, on either
+  database. On PostgreSQL the migration is one transaction under a lock,
+  so copies starting together don't both migrate. The log names the
+  database and its schema version at startup.
+- `docker-compose.prod.yaml` has a PostgreSQL service to uncomment.
+
+### Changed
+
+- A database whose schema is newer than the app knows (from a later
+  release) stops the app at startup instead of being changed.
+
 ## [0.16.1] - 2026-12-12
 
 ### Added
