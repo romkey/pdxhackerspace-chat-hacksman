@@ -9,7 +9,8 @@ The member chatbot for PDX Hackerspace. It answers members' questions
 only from the shared RAG pipeline's member collections (`hs_member` and
 `hs_catalog` in Qdrant), citing its sources, with any OpenAI-compatible
 chat API (llama.cpp, vLLM...) and embeddings API. Topic buttons, the
-events feed, the answer log and thumbs-up/down feedback are kept in SQLite.
+events feed, the answer log and thumbs-up/down feedback are kept in SQLite, or
+PostgreSQL if `DATABASE_URL` is set.
 
 > **AI disclosure:** This project was written by AI under human oversight,
 > following [these rules](https://github.com/romkey/python-ai-rules/blob/main/RULES.md).
@@ -24,7 +25,8 @@ events feed, the answer log and thumbs-up/down feedback are kept in SQLite.
 | `src/chat_hacksman/rag.py` | Hybrid (dense + BM25) search of Qdrant, filters, authority and diversity passes, the Slack channel directory |
 | `src/chat_hacksman/rerank.py` | Optional reranker client (Jina/Cohere and TEI formats) |
 | `src/chat_hacksman/llm.py` | Answering rules, prompt, query rewrite, streamed chat completions |
-| `src/chat_hacksman/storage.py` | SQLite: settings, history, feedback, events, LLM server status |
+| `src/chat_hacksman/storage.py` | The database: settings, history, feedback, events, LLM server status |
+| `src/chat_hacksman/database.py`, `migrations.py` | SQLite and PostgreSQL connections; the schema, migrated at startup |
 | `src/chat_hacksman/topics.py` | Fetches and caches the topics/events feed |
 | `src/chat_hacksman/events.py` | The `find_events` tool: queries EventManager for past and upcoming events |
 | `src/chat_hacksman/slack_channels.py` | Keeps Slack channels that don't exist out of answers |
@@ -149,6 +151,11 @@ That runs the latest release from
 `ghcr.io/romkey/pdxhackerspace-chat-hacksman`; set `APP_VERSION=X.Y.Z` to
 pin one. The database is kept in the `chat-hacksman-data` volume. The app
 answers on http://localhost:8000.
+
+To use PostgreSQL instead, set `DATABASE_URL` in `.env`; the compose file
+has a `db` service to uncomment if you don't already run one. The app
+creates and migrates the schema itself when it starts (see
+[docs/configuration.md](docs/configuration.md#database)).
 
 ### With pip
 

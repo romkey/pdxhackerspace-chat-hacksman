@@ -14,9 +14,30 @@ as unset.
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`. An admin's debug trace includes the log lines written at this level |
 | `BOT_NAME` | `Chat Hacksman` | The name the bot goes by: the label on its answers in chat, the page title and navbar, the login page, and the default prompt ("You are Chat Hacksman, ..."). A prompt already saved in the UI keeps the name it was saved with |
 | `SPACE_TIMEZONE` | `America/Los_Angeles` | The space's IANA timezone. Each chat tells the model the local date, time, weekday and timezone in it ("Now: Monday, December 7, 2026, 3:42 PM PST"), so "today" and "this weekend" mean the space's |
-| `CHAT_HACKSMAN_DB_PATH` | `data/chat_hacksman.db` (`/data/chat_hacksman.db` in the image) | SQLite database: settings, chat history, feedback, feed events |
+| `CHAT_HACKSMAN_DB_PATH` | `data/chat_hacksman.db` (`/data/chat_hacksman.db` in the image) | SQLite database: settings, chat history, feedback, feed events. Unused when `DATABASE_URL` is set |
+| `DATABASE_URL` | unset | Secret (it has the password). A `postgresql://user:password@host:5432/dbname` URL: keep everything in PostgreSQL instead of SQLite. See [Database](#database) |
 | `REPO_URL` | `https://github.com/romkey/pdxhackerspace-chat-hacksman` | Link shown in the UI |
 | `SENTRY_DSN` | unset | Secret. Sentry DSN; set to report errors to Sentry |
+
+## Database
+
+Everything the app keeps (settings, chat history, feedback, logins and
+users, the events feed, stage timings) is in one database: a SQLite file
+at `CHAT_HACKSMAN_DB_PATH`, or PostgreSQL if `DATABASE_URL` is set.
+
+The app creates the tables and migrates an older schema when it starts,
+on either database; the log says which database it opened and the schema
+version (`Database: PostgreSQL database chat on db:5432, schema version 6`).
+On PostgreSQL the migration holds a lock, so copies of the app starting
+together migrate it once. A database from a newer release stops the app
+rather than being changed.
+
+Switching to PostgreSQL starts with an empty database: nothing is copied
+from the SQLite file. The user in `DATABASE_URL` needs to be able to
+create tables in the database (its owner, for example).
+
+In Docker, keep the SQLite file on the `/data` volume, or it is lost
+whenever the container is recreated.
 
 ## Login
 

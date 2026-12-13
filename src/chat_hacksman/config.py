@@ -186,6 +186,15 @@ def _url(env: Mapping[str, str], name: str, default: str) -> str:
     return value.rstrip("/")
 
 
+def _database_url(env: Mapping[str, str]) -> str | None:
+    """DATABASE_URL, for PostgreSQL; unset means SQLite. The message never
+    repeats the value, which has the password in it."""
+    value = env.get("DATABASE_URL", "").strip()
+    if value and not value.startswith(("postgresql://", "postgres://")):
+        raise ConfigError("DATABASE_URL must be a postgresql:// URL")
+    return value or None
+
+
 def _optional_url(env: Mapping[str, str], name: str) -> str | None:
     return _url(env, name, "") if env.get(name, "").strip() else None
 
@@ -270,6 +279,9 @@ def _list(env: Mapping[str, str], name: str, default: tuple[str, ...]) -> tuple[
 @dataclass(frozen=True)
 class Settings:
     db_path: Path = Path("data/chat_hacksman.db")
+    # PostgreSQL instead of the SQLite file at db_path, if set. Not in the
+    # repr: it has the password in it.
+    database_url: str | None = field(default=None, repr=False)
     host: str = "127.0.0.1"
     port: int = 8000
     log_level: str = "INFO"
@@ -416,6 +428,7 @@ class Settings:
 
         return cls(
             db_path=Path(env.get("CHAT_HACKSMAN_DB_PATH", "").strip() or cls.db_path),
+            database_url=_database_url(env),
             host=env.get("APP_HOST", "").strip() or cls.host,
             port=port,
             log_level=log_level,

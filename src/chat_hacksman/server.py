@@ -44,6 +44,7 @@ from chat_hacksman.auth import (
     safe_next,
 )
 from chat_hacksman.config import Settings
+from chat_hacksman.database import open_database
 from chat_hacksman.events import EventsService, EventsTool
 from chat_hacksman.llm import (
     LlmError,
@@ -116,7 +117,10 @@ def build_services(settings: Settings) -> Services:
         system_prompt=settings.default_system_prompt,
         enabled_rag_collections=list(settings.rag_collections),
     )
-    storage = Storage(db_path=settings.db_path, default_settings=default_settings)
+    storage = Storage(
+        open_database(db_path=settings.db_path, database_url=settings.database_url),
+        default_settings=default_settings,
+    )
     events = (
         EventsTool(
             service=EventsService(

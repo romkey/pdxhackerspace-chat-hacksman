@@ -10,7 +10,10 @@ open a pull request; CI and Lint must pass before it can merge.
 
 <!-- Project-specific notes go below. -->
 
-- SQLite, not PostgreSQL, by the owner's choice: one process, small data.
+- SQLite by default (one process, small data), and PostgreSQL when
+  `DATABASE_URL` is set, by the owner's choice; Storage's SQL runs on both.
+  Schema migrations run when the app starts, not from a `migrate` command,
+  also the owner's choice; see `src/chat_hacksman/migrations.py`.
 - The distribution and command are `chat-hacksman`, not the repo name
   (`pdxhackerspace-chat-hacksman`), by the owner's choice; the image is
   named after the repo.
