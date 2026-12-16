@@ -121,6 +121,8 @@ when one is configured; see [Login](docs/configuration.md#login)):
 | `POST /api/admin/drop` | An admin becomes a member until they log out (admins; 409 with no login configured) |
 | `POST /api/chat` | Ask a question: `{"question", "history", "temporary_chat", "stream", "debug"}`; `debug` (admins only) adds a `debug` list of trace steps to the response or error; with `stream`, newline-delimited JSON `delta` events then `done` (or `error`), and a `tool` event (`{"type": "tool", "name", "text"}`) when the model looks something up, after which earlier `delta` text is dropped; every answer or error carries `timings` per stage |
 | `GET`/`PUT /api/settings` | Model, system prompt, tweaks, enabled collections (admins) |
+| `GET /api/sidebar` | The sidebar beside the chat: its HTML, questions to try, and whether it's the default |
+| `PUT`/`DELETE /api/sidebar` | Save the sidebar `{"html", "questions"}` (the HTML is cleaned to headings, lists, links, quotes and bold/italic/underline), or put the default back (admins) |
 | `GET /api/rag/collections` | Configured and enabled collections (admins) |
 | `GET /api/models` | Models the LLM server offers, and the `LLM_MODEL` default (admins) |
 | `GET /api/llm/status` | Whether the LLM server is up, and since when |

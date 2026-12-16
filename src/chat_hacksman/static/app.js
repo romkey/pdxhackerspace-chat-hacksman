@@ -873,10 +873,10 @@ function applyRole() {
   document.querySelectorAll(".not-admin-only").forEach((node) => {
     node.hidden = isAdmin;
   });
-  // Members have no settings sidebar: the chat takes the whole width.
+  // Members have no settings panel: the chat and the sidebar take the width.
   const layout = el("layout");
   if (layout) {
-    layout.classList.toggle("no-sidebar", !isAdmin);
+    layout.classList.toggle("no-settings", !isAdmin);
   }
 }
 
@@ -1855,10 +1855,151 @@ function bindTabNavigation() {
   });
 }
 
+// --- The sidebar -----------------------------------------------------------
+// Everyone sees it; admins edit it in the settings panel. The server cleans
+// its HTML to an allowlist (chat_hacksman/sidebar.py) before saving it, so
+// it goes in with innerHTML.
+
+function renderSidebar(data) {
+  const body = el("sidebar-body");
+  const buttons = el("sidebar-question-buttons");
+  const heading = el("sidebar-questions-heading");
+  if (!body || !buttons) {
+    return;
+  }
+  body.innerHTML = data.html || "";
+  body.querySelectorAll("a[href]").forEach((link) => {
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  });
+  buttons.innerHTML = "";
+  const questions = data.questions || [];
+  questions.forEach((text) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = text;
+    button.addEventListener("click", async () => {
+      setActiveTab("chat");
+      fields.question.value = text;
+      await askQuestion();
+    });
+    buttons.appendChild(button);
+  });
+  if (heading) {
+    heading.hidden = questions.length === 0;
+  }
+}
+
+function fillSidebarEditor(data) {
+  const editor = el("sidebar-editor");
+  const questions = el("sidebar-questions");
+  const saved = el("sidebar-saved");
+  if (!editor || !questions) {
+    return;
+  }
+  editor.innerHTML = data.html || "";
+  questions.value = (data.questions || []).join("\n");
+  if (saved) {
+    saved.textContent = data.is_default
+      ? "Showing the default text."
+      : `Saved ${formatWhen(data.updated_at)}${data.updated_by ? ` by ${data.updated_by}` : ""}.`;
+  }
+}
+
+async function loadSidebar() {
+  const response = await fetch("/api/sidebar");
+  if (!response.ok) {
+    throw new Error(await response.text());
+  }
+  const data = await response.json();
+  renderSidebar(data);
+  if (isAdmin) {
+    fillSidebarEditor(data);
+  }
+}
+
+async function sendSidebar(method) {
+  const options = { method };
+  if (method === "PUT") {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify({
+      html: el("sidebar-editor").innerHTML,
+      questions: el("sidebar-questions")
+        .value.split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean),
+    });
+  }
+  const response = await fetch("/api/sidebar", options);
+  if (!response.ok) {
+    throw await errorFromResponse(response);
+  }
+  const data = await response.json();
+  renderSidebar(data);
+  fillSidebarEditor(data);
+  return data;
+}
+
+// The editor's toolbar: the browser's own editing commands on the
+// contenteditable box. Clicking a button mustn't take the selection away.
+function bindSidebarEditor() {
+  const editor = el("sidebar-editor");
+  if (!editor) {
+    return;
+  }
+  document.querySelectorAll(".rich-toolbar button[data-command]").forEach((button) => {
+    button.addEventListener("mousedown", (event) => event.preventDefault());
+    button.addEventListener("click", () => {
+      editor.focus();
+      const command = button.dataset.command;
+      if (command === "createLink") {
+        const url = window.prompt("Link to (https://...)", "https://");
+        if (url && url !== "https://") {
+          document.execCommand("createLink", false, url.trim());
+        }
+        return;
+      }
+      if (command === "formatBlock") {
+        document.execCommand("formatBlock", false, `<${button.dataset.value}>`);
+        return;
+      }
+      document.execCommand(command, false);
+    });
+  });
+  // Paste plain text: formatting from elsewhere is mostly what gets removed.
+  editor.addEventListener("paste", (event) => {
+    const text = event.clipboardData?.getData("text/plain");
+    if (text !== undefined) {
+      event.preventDefault();
+      document.execCommand("insertText", false, text);
+    }
+  });
+  el("save-sidebar")?.addEventListener("click", async () => {
+    try {
+      await sendSidebar("PUT");
+      showStatus("Sidebar saved.");
+    } catch (err) {
+      showStatus(`Sidebar save failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+  el("reset-sidebar")?.addEventListener("click", async () => {
+    if (!window.confirm("Put the sidebar back to the default text and questions?")) {
+      return;
+    }
+    try {
+      await sendSidebar("DELETE");
+      showStatus("Sidebar reset to the default.");
+    } catch (err) {
+      showStatus(`Sidebar reset failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+}
+
 async function bootstrap() {
   bindTabNavigation();
   setActiveTab("chat");
   initHelpTips();
+  bindSidebarEditor();
   renderConversation();
   renderDiagnostics();
   renderMetrics();
@@ -1876,6 +2017,11 @@ async function bootstrap() {
     await loadRagCollections();
     await loadSettings();
     await loadUsers();
+  }
+  try {
+    await loadSidebar();
+  } catch (err) {
+    showStatus(`Sidebar unavailable: ${err instanceof Error ? err.message : String(err)}`);
   }
   await loadTopics();
   await loadHistory();

@@ -125,6 +125,43 @@ class Storage:
             )
         return settings
 
+    def get_sidebar(self) -> tuple[str, list[str], datetime, str | None] | None:
+        """The saved sidebar (HTML, questions, when and by whom), or None for the defaults."""
+        with self.database.connect() as conn:
+            row = conn.execute(
+                "SELECT html, questions_json, updated_at, updated_by FROM sidebar WHERE id = 1"
+            ).fetchone()
+        if not row:
+            return None
+        questions = [str(q) for q in json.loads(row["questions_json"])]
+        return (
+            row["html"],
+            questions,
+            datetime.fromisoformat(row["updated_at"]),
+            row["updated_by"],
+        )
+
+    def save_sidebar(self, html: str, questions: list[str], *, username: str | None) -> None:
+        now = datetime.now(UTC).isoformat()
+        with self.database.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO sidebar (id, html, questions_json, updated_at, updated_by)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    html = excluded.html,
+                    questions_json = excluded.questions_json,
+                    updated_at = excluded.updated_at,
+                    updated_by = excluded.updated_by
+                """,
+                (html, json.dumps(questions), now, username),
+            )
+
+    def reset_sidebar(self) -> None:
+        """Back to the defaults."""
+        with self.database.connect() as conn:
+            conn.execute("DELETE FROM sidebar WHERE id = 1")
+
     def get_llm_status(self, url: str) -> tuple[bool, datetime, datetime] | None:
         normalized = url.strip()
         if not normalized:

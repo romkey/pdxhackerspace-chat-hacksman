@@ -74,6 +74,8 @@ from chat_hacksman.models import (
     OccurrenceRecord,
     RagCollectionsResponse,
     SettingsUpdate,
+    SidebarContent,
+    SidebarUpdate,
     TimingStatsResponse,
     UnansweredGroup,
     UnansweredQuestion,
@@ -83,6 +85,7 @@ from chat_hacksman.models import (
 )
 from chat_hacksman.rag import RagService
 from chat_hacksman.rerank import Reranker
+from chat_hacksman.sidebar import DEFAULT_QUESTIONS, clean_html, clean_questions, default_html
 from chat_hacksman.slack_channels import channels_in_sources, prompt_note, remove_unknown
 from chat_hacksman.storage import Storage
 from chat_hacksman.timing import EVENTS, FINISH, LLM, REWRITE, TTFT, StageTimer
@@ -669,6 +672,45 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             ",".join(settings.enabled_rag_collections) or "(none)",
         )
         return settings
+
+    def current_sidebar() -> SidebarContent:
+        saved = storage.get_sidebar()
+        if saved is None:
+            return SidebarContent(
+                html=default_html(config.bot_name),
+                questions=list(DEFAULT_QUESTIONS),
+                is_default=True,
+            )
+        html, questions, updated_at, updated_by = saved
+        return SidebarContent(
+            html=html,
+            questions=questions,
+            is_default=False,
+            updated_at=updated_at,
+            updated_by=updated_by,
+        )
+
+    # Everyone reads the sidebar; admins edit it.
+    @app.get("/api/sidebar", response_model=SidebarContent)
+    async def get_sidebar() -> SidebarContent:
+        return current_sidebar()
+
+    @app.put("/api/sidebar", response_model=SidebarContent)
+    async def put_sidebar(
+        update: SidebarUpdate, who: Annotated[Viewer, Depends(admin)]
+    ) -> SidebarContent:
+        storage.save_sidebar(
+            clean_html(update.html), clean_questions(update.questions), username=who.username
+        )
+        logger.info("Saved the sidebar")
+        return current_sidebar()
+
+    @app.delete("/api/sidebar", response_model=SidebarContent, dependencies=[Depends(admin)])
+    async def delete_sidebar() -> SidebarContent:
+        """Back to the default text and questions."""
+        storage.reset_sidebar()
+        logger.info("Reset the sidebar to its defaults")
+        return current_sidebar()
 
     @app.get("/api/llm/status", response_model=LlmStatusResponse)
     async def get_llm_status() -> LlmStatusResponse:
