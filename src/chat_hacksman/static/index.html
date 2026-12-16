@@ -16,8 +16,26 @@
       .navbar button { padding: 0.3rem 0.7rem; font-size: 0.85rem; background: #374151; border-color: #4b5563; }
       .navbar button.active { background: #1d4ed8; border-color: #1d4ed8; color: #eff6ff; }
       .navbar .dropped-badge { color: #fde68a; font-size: 0.8rem; }
-      .container { width: 100%; box-sizing: border-box; max-width: 1200px; margin: 0 auto; padding: 1rem; display: grid; gap: 1rem; grid-template-columns: 360px minmax(0, 1fr); }
-      .container.no-sidebar { max-width: 900px; grid-template-columns: minmax(0, 1fr); }
+      /* Settings (admins only) on the left, the chat, and the sidebar on the right. */
+      .container { width: 100%; box-sizing: border-box; max-width: 1500px; margin: 0 auto; padding: 1rem; display: grid; gap: 1rem; grid-template-columns: 360px minmax(0, 1fr) 280px; align-items: start; }
+      .container.no-settings { max-width: 1200px; grid-template-columns: minmax(0, 1fr) 280px; }
+      .sidebar { font-size: 0.9rem; line-height: 1.5; color: #d1d5db; }
+      .sidebar-body > :first-child { margin-top: 0; }
+      .sidebar-body h3 { font-size: 1rem; color: #f9fafb; margin: 1rem 0 0.4rem; }
+      .sidebar-body h4 { font-size: 0.92rem; color: #f9fafb; margin: 0.8rem 0 0.3rem; }
+      .sidebar-body p, .sidebar-body ul, .sidebar-body ol, .sidebar-body blockquote { margin: 0.4rem 0; }
+      .sidebar-body ul, .sidebar-body ol { padding-left: 1.3rem; }
+      .sidebar-body a { color: #93c5fd; }
+      .sidebar-body blockquote { border-left: 3px solid #4b5563; padding-left: 0.6rem; margin-left: 0; }
+      .sidebar-body hr { border: 0; border-top: 1px solid #374151; }
+      .sidebar h3.questions-heading { font-size: 1rem; color: #f9fafb; margin: 1rem 0 0.4rem; }
+      .sidebar-questions { display: grid; gap: 0.4rem; }
+      .sidebar-questions button { text-align: left; background: #111827; border-color: #374151; color: #bfdbfe; font-size: 0.85rem; padding: 0.4rem 0.55rem; }
+      .sidebar-questions button:hover { border-color: #60a5fa; }
+      .rich-toolbar { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-bottom: 0.3rem; }
+      .rich-toolbar button { padding: 0.2rem 0.45rem; font-size: 0.8rem; background: #374151; border-color: #4b5563; min-width: 1.8rem; }
+      .rich-editor { min-height: 180px; max-height: 420px; overflow-y: auto; border: 1px solid #4b5563; border-radius: 6px; background: #111827; padding: 0.5rem 0.6rem; }
+      .rich-editor:focus { outline: none; border-color: #60a5fa; }
       #status:empty { display: none; }
       .card { background: #1f2937; border-radius: 8px; padding: 1rem; }
       .field { display: grid; gap: 0.35rem; margin-bottom: 0.7rem; }
@@ -221,7 +239,7 @@
       .footer { margin-top: auto; border-top: 1px solid #374151; padding: 0.75rem 1rem; color: #9ca3af; font-size: 0.85rem; text-align: center; }
       .footer a { color: #93c5fd; text-decoration: none; }
       .footer a:hover { text-decoration: underline; }
-      @media (max-width: 900px) { .container { grid-template-columns: 1fr; } }
+      @media (max-width: 900px) { .container, .container.no-settings { grid-template-columns: minmax(0, 1fr); } }
     </style>
   </head>
   <body>
@@ -238,8 +256,8 @@
         <form id="logout-form" method="post" action="/logout" hidden><button type="submit">Sign Out</button></form>
       </div>
     </nav>
-    <div id="layout" class="container no-sidebar">
-      <!-- The settings sidebar: admins only; the server refuses these settings to everyone else. -->
+    <div id="layout" class="container no-settings">
+      <!-- The settings panel: admins only; the server refuses these settings to everyone else. -->
       <section id="admin-settings" class="card admin-only" hidden>
         <h2>Settings</h2>
         <p class="muted" id="llm-server">LLM server: checking...</p>
@@ -304,6 +322,38 @@
           <input id="debug-mode" type="checkbox" /> Debug: show what the RAG pipeline and the events calendar returned
           <button class="help-tip" data-help="Adds a debug trace under each answer you ask for: the search query, every candidate chunk from each collection with its search and rerank scores, which chunks were chosen, each EventManager request with the occurrences it returned as they came, what each tool call gave the model, and the server's log lines for that chat. Only admins can turn this on; it is kept in this browser." type="button">?</button>
         </label>
+        <h4 class="label-with-help">
+          Sidebar
+          <button class="help-tip" data-help="The text beside the chat that everyone sees: where answers come from, the reminder that the bot can be wrong, and questions to try. Headings, lists, links, quotes and bold, italic or underlined text are kept; anything else is removed when you save." type="button">?</button>
+        </h4>
+        <div class="field">
+          <span class="muted" id="sidebar-editor-label">Text</span>
+          <div class="rich-toolbar" role="toolbar" aria-label="Sidebar text formatting">
+            <button type="button" data-command="bold" title="Bold"><strong>B</strong></button>
+            <button type="button" data-command="italic" title="Italic"><em>I</em></button>
+            <button type="button" data-command="underline" title="Underline"><u>U</u></button>
+            <button type="button" data-command="formatBlock" data-value="h3" title="Heading">H</button>
+            <button type="button" data-command="formatBlock" data-value="h4" title="Subheading">h</button>
+            <button type="button" data-command="formatBlock" data-value="p" title="Paragraph">¶</button>
+            <button type="button" data-command="insertUnorderedList" title="Bulleted list">•</button>
+            <button type="button" data-command="insertOrderedList" title="Numbered list">1.</button>
+            <button type="button" data-command="formatBlock" data-value="blockquote" title="Quote">“</button>
+            <button type="button" data-command="createLink" title="Link">Link</button>
+            <button type="button" data-command="unlink" title="Remove link">Unlink</button>
+            <button type="button" data-command="removeFormat" title="Clear formatting">Clear</button>
+          </div>
+          <div id="sidebar-editor" class="rich-editor sidebar sidebar-body" contenteditable="true" role="textbox"
+            aria-multiline="true" aria-labelledby="sidebar-editor-label"></div>
+        </div>
+        <div class="field">
+          <label for="sidebar-questions">Questions to try (one per line)</label>
+          <textarea id="sidebar-questions"></textarea>
+        </div>
+        <div class="button-row">
+          <button id="save-sidebar" type="button">Save Sidebar</button>
+          <button id="reset-sidebar" class="secondary" type="button">Reset to Default</button>
+        </div>
+        <p class="muted" id="sidebar-saved"></p>
         </div>
       </section>
 
@@ -390,6 +440,13 @@
           <div id="users"></div>
         </div>
       </section>
+
+      <!-- For everyone; admins edit it in the settings panel. -->
+      <aside id="sidebar" class="card sidebar" aria-label="About this chat">
+        <div id="sidebar-body" class="sidebar-body"></div>
+        <h3 class="questions-heading" id="sidebar-questions-heading" hidden>Try asking</h3>
+        <div id="sidebar-question-buttons" class="sidebar-questions"></div>
+      </aside>
     </div>
     <footer class="footer">
       <span id="footer-meta">Chat Hacksman</span>

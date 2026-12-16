@@ -7,6 +7,18 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+### Added
+
+- A sidebar to the right of the chat, for everyone: where the bot's
+  answers come from, the reminder that it is an AI and can make mistakes,
+  and questions to try (click one to ask it). It has default text until
+  an admin edits it in the settings panel, with a rich text editor for
+  the text and a list for the questions; Reset to Default puts the
+  default back. The HTML is cleaned on the server (with `nh3`) to
+  headings, lists, links, quotes and bold, italic or underlined text.
+  On phones it comes after the chat.
+- Schema version 7: the `sidebar` table.
+
 ## [0.17.0] - 2026-12-13
 
 ### Added

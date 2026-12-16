@@ -1,9 +1,11 @@
 from datetime import datetime
 
 # Any: payloads, metadata and metrics are free-form JSON objects.
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field
+
+from chat_hacksman.sidebar import MAX_HTML_LENGTH, MAX_QUESTION_LENGTH, MAX_QUESTIONS
 
 
 class SamplingTweaks(BaseModel):
@@ -28,6 +30,24 @@ class SettingsUpdate(BaseModel):
     system_prompt: str
     enabled_rag_collections: list[str] = Field(default_factory=list)
     tweaks: SamplingTweaks
+
+
+class SidebarContent(BaseModel):
+    """The sidebar beside the chat: cleaned HTML and questions to try."""
+
+    html: str
+    questions: list[str]
+    # True until an admin saves their own text (and again after a reset).
+    is_default: bool
+    updated_at: datetime | None = None
+    updated_by: str | None = None
+
+
+class SidebarUpdate(BaseModel):
+    html: str = Field(max_length=MAX_HTML_LENGTH)
+    questions: list[Annotated[str, Field(max_length=MAX_QUESTION_LENGTH)]] = Field(
+        default_factory=list, max_length=MAX_QUESTIONS
+    )
 
 
 class RagCollectionsResponse(BaseModel):

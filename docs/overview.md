@@ -41,6 +41,8 @@ an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
   query API (`EventsService`), upcoming, past or both; occurrences become numbered sources, and the model is told
   when EventManager had more than it returned.
 - `src/chat_hacksman/models.py`: pydantic models for the API.
+- `src/chat_hacksman/sidebar.py`: the sidebar beside the chat: its default text and
+  questions, and `clean_html` (an nh3 allowlist) for what admins save.
 - `src/chat_hacksman/static/`: browser UI (plain HTML and JS).
   `markdown.js` renders answers safely (DOM nodes, no HTML strings); its tests
   (`tests/test_markdown.py`) run it under Node.
@@ -68,6 +70,10 @@ an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
   `server.py`); the UI only hides what the server would refuse.
   An admin can drop admin for one session (`login_sessions.admin_dropped`);
   `Viewer.is_admin` is then False until they log in again.
+- The sidebar (`GET /api/sidebar`, everyone) is HTML that admins edit in the
+  settings panel's rich text editor (contenteditable and the browser's editing
+  commands, no library). The server cleans it before saving, so the page puts
+  it in with innerHTML; nothing else from the server goes in that way.
 - Debug traces (admins only, a checkbox in the settings panel): `debug.py` keeps
   one chat's trace in a context variable that the RAG pipeline, the events client
   and tool, and a log handler add to; it comes back as `debug` with the answer.

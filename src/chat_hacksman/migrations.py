@@ -12,7 +12,7 @@ from chat_hacksman.database import Connection, Database, Row
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # DEFAULT_SYSTEM_PROMPT before 0.9.0; a saved copy of it is dropped so the
 # member bot's prompt takes over.
@@ -51,6 +51,28 @@ def _check_not_newer(version: int) -> None:
         )
 
 
+# Version 7: the sidebar beside the chat, as an admin last saved it (its HTML,
+# already cleaned, and the suggested questions). No row means the defaults.
+SIDEBAR_TABLE_SQLITE = """
+    CREATE TABLE IF NOT EXISTS sidebar (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        html TEXT NOT NULL,
+        questions_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        updated_by TEXT
+    )
+"""
+SIDEBAR_TABLE_POSTGRES = """
+    CREATE TABLE IF NOT EXISTS sidebar (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        html TEXT NOT NULL,
+        questions_json TEXT NOT NULL,
+        updated_at TEXT COLLATE "C" NOT NULL,
+        updated_by TEXT COLLATE "C"
+    )
+"""
+
+
 # --- SQLite -------------------------------------------------------------
 
 
@@ -76,6 +98,8 @@ def _migrate_sqlite(conn: Connection) -> int:
     if version < 6:
         # Version 6: an admin can drop their privileges for one session.
         _add_column(conn, "login_sessions", "admin_dropped", "INTEGER NOT NULL DEFAULT 0")
+    if version < 7:
+        conn.execute(SIDEBAR_TABLE_SQLITE)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION:d}")
     return version
 
@@ -311,6 +335,8 @@ def _migrate_postgres(conn: Connection) -> int:
     _check_not_newer(version)
     if version < 6:
         _create_postgres_tables(conn)
+    if version < 7:
+        conn.execute(SIDEBAR_TABLE_POSTGRES)
     if row is None:
         conn.execute("INSERT INTO schema_version (version) VALUES (?)", (SCHEMA_VERSION,))
     else:

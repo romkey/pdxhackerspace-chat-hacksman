@@ -19,6 +19,7 @@ dependencies = [
   "qdrant-client>=1.14.0",
   "sentry-sdk>=2.54.0",
   "psycopg[binary]>=3.3",
+  "nh3>=0.3",
 ]
 
 [project.urls]
