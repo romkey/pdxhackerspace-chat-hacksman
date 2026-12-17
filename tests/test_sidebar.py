@@ -37,6 +37,12 @@ def test_clean_html_keeps_formatting_and_drops_anything_that_runs() -> None:
     )
 
 
+def test_clean_html_keeps_the_lines_an_editor_makes_with_divs() -> None:
+    assert clean_html('<div class="x">one</div><div>two<br></div>') == (
+        "<div>one</div><div>two<br></div>"
+    )
+
+
 def test_clean_questions_trims_and_drops_blanks_and_repeats() -> None:
     assert clean_questions(["  Where  is\nthe laser? ", "", "   ", "Where is the laser?", "b"]) == [
         "Where is the laser?",
