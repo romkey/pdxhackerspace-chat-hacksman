@@ -241,12 +241,15 @@
       .footer a:hover { text-decoration: underline; }
       /* Too narrow for three columns: the sidebar goes under the chat, beside the settings. */
       @media (max-width: 1280px) {
-        .container:not(.no-settings) { grid-template-columns: 340px minmax(0, 1fr); }
+        /* The second row takes any height the settings need beyond the chat's,
+           so the sidebar stays right under the chat. */
+        .container:not(.no-settings) { grid-template-columns: 340px minmax(0, 1fr); grid-template-rows: auto 1fr; }
         .container:not(.no-settings) > .sidebar { grid-column: 2; }
         .container:not(.no-settings) > #admin-settings { grid-row: span 2; }
       }
       @media (max-width: 900px) {
-        .container, .container.no-settings { grid-template-columns: minmax(0, 1fr); }
+        /* As specific as the rules above, so they don't win here. */
+        .container.no-settings, .container:not(.no-settings) { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
         .container:not(.no-settings) > .sidebar { grid-column: auto; }
         .container:not(.no-settings) > #admin-settings { grid-row: auto; }
       }
