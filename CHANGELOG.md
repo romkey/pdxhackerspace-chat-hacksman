@@ -16,8 +16,14 @@ described by their git tags and commit messages.
   the text and a list for the questions; Reset to Default puts the
   default back. The HTML is cleaned on the server (with `nh3`) to
   headings, lists, links, quotes and bold, italic or underlined text.
-  On phones it comes after the chat.
+  On narrower screens it goes under the chat (beside the settings, for
+  admins), and on phones after it.
 - Schema version 7: the `sidebar` table.
+
+### Fixed
+
+- Clicking a topic while an answer is on its way no longer replaces the
+  question you're typing.
 
 ## [0.17.0] - 2026-12-13
 

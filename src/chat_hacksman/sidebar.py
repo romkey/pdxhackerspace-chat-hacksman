@@ -13,6 +13,9 @@ import nh3
 # What the editor makes, and nothing that runs or loads anything.
 ALLOWED_TAGS = {
     "p",
+    # A browser's contenteditable can still make <div> lines (pasting, or
+    # Enter in one it made); dropping them would join the lines.
+    "div",
     "br",
     "h3",
     "h4",

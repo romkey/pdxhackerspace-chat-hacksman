@@ -694,10 +694,7 @@ async function loadTopics() {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = topic;
-      button.addEventListener("click", async () => {
-        fields.question.value = topic;
-        await askQuestion();
-      });
+      button.addEventListener("click", () => askSuggested(topic));
       fields.topicButtons.appendChild(button);
     });
     diagnosticsState.topics.loadedAt = isoNow();
@@ -1448,6 +1445,17 @@ async function errorFromResponse(response) {
   return new Error(text);
 }
 
+// A topic or sidebar question, asked as if typed. While an answer is on its
+// way the composer keeps what the user is typing, and nothing is asked.
+async function askSuggested(text) {
+  if (asking) {
+    showStatus("Wait for the answer before asking another question.");
+    return;
+  }
+  fields.question.value = text;
+  await askQuestion();
+}
+
 async function askQuestion() {
   const question = fields.question.value.trim();
   if (asking) {
@@ -1878,10 +1886,9 @@ function renderSidebar(data) {
     const button = document.createElement("button");
     button.type = "button";
     button.textContent = text;
-    button.addEventListener("click", async () => {
+    button.addEventListener("click", () => {
       setActiveTab("chat");
-      fields.question.value = text;
-      await askQuestion();
+      return askSuggested(text);
     });
     buttons.appendChild(button);
   });
@@ -1947,6 +1954,8 @@ function bindSidebarEditor() {
   if (!editor) {
     return;
   }
+  // Enter starts a new paragraph (<p>) instead of the browser's default <div>.
+  document.execCommand("defaultParagraphSeparator", false, "p");
   document.querySelectorAll(".rich-toolbar button[data-command]").forEach((button) => {
     button.addEventListener("mousedown", (event) => event.preventDefault());
     button.addEventListener("click", () => {

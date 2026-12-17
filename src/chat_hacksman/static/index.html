@@ -239,7 +239,17 @@
       .footer { margin-top: auto; border-top: 1px solid #374151; padding: 0.75rem 1rem; color: #9ca3af; font-size: 0.85rem; text-align: center; }
       .footer a { color: #93c5fd; text-decoration: none; }
       .footer a:hover { text-decoration: underline; }
-      @media (max-width: 900px) { .container, .container.no-settings { grid-template-columns: minmax(0, 1fr); } }
+      /* Too narrow for three columns: the sidebar goes under the chat, beside the settings. */
+      @media (max-width: 1280px) {
+        .container:not(.no-settings) { grid-template-columns: 340px minmax(0, 1fr); }
+        .container:not(.no-settings) > .sidebar { grid-column: 2; }
+        .container:not(.no-settings) > #admin-settings { grid-row: span 2; }
+      }
+      @media (max-width: 900px) {
+        .container, .container.no-settings { grid-template-columns: minmax(0, 1fr); }
+        .container:not(.no-settings) > .sidebar { grid-column: auto; }
+        .container:not(.no-settings) > #admin-settings { grid-row: auto; }
+      }
     </style>
   </head>
   <body>
