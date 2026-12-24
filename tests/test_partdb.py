@@ -320,6 +320,7 @@ def test_words() -> None:
         ("knives", "knife"),
         ("valves", "valve"),
         ("axes", "axe"),
+        ("axes", "axis"),
         ("resistors", "resistor"),
     ],
 )

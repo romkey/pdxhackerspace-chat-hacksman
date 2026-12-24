@@ -153,7 +153,7 @@ def parse_arguments(raw: str) -> PartQuery:
 
 # Plurals whose singular changes: what the two have in common. Not a rule
 # for every "-ves": "val" for valves would find every "value".
-IRREGULAR_STEMS = {"shelves": "shel", "knives": "kni"}
+IRREGULAR_STEMS = {"axes": "ax", "shelves": "shel", "knives": "kni"}
 
 
 def stem(word: str) -> str:
