@@ -78,3 +78,10 @@ def test_channels_in_sources() -> None:
     ]
     assert channels_in_sources(chunks) == {"old-laser"}
     assert normalize(" #Laser ") == "laser"
+
+
+def test_screw_sizes_are_not_channels() -> None:
+    answer = "Use #8-32 or #4-40x1 screws, or ask in #3d-things."
+    fixed, unknown = remove_unknown(answer, {"laser"})
+    assert fixed == "Use #8-32 or #4-40x1 screws, or ask in the space's Slack."
+    assert unknown == ["3d-things"]

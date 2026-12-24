@@ -29,6 +29,8 @@ _REFERENCE = re.compile(
 # Code is left alone: "#" starts a comment or a colour there.
 _CODE = re.compile(r"```.*?(?:```|\Z)|`[^`\n]*`", re.DOTALL)
 _HEX_COLOUR = re.compile(r"(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\Z")
+# A screw size or a range ("#8-32", "#4-40x1"), not a channel.
+_SIZE = re.compile(r"\d+(?:[-.x]\d+)*\Z")
 _REPEATED = re.compile(
     rf"({re.escape(GENERIC)})(?:(?:,|,?\s+and|,?\s+or)\s+{re.escape(GENERIC)})+", re.IGNORECASE
 )
@@ -49,6 +51,18 @@ def channels_in_sources(context: Iterable[ContextChunk]) -> set[str]:
     return names
 
 
+def storage_labels(context: Iterable[ContextChunk]) -> set[str]:
+    """Words like "#B7-x" in the names of the storage locations of parts
+    (their storage_locations), so they aren't taken for channels. Nothing
+    else a part says counts: its notes may name a channel that is gone."""
+    return {
+        normalize(match.group(2) or match.group(4))
+        for chunk in context
+        for name in chunk.metadata.get("storage_locations") or ()
+        for match in _REFERENCE.finditer(str(name))
+    }
+
+
 def prompt_note(channels: Collection[str] | None) -> str:
     """The system prompt's list of channels; "" if the directory is unknown."""
     if not channels:
@@ -58,8 +72,8 @@ def prompt_note(channels: Collection[str] | None) -> str:
 
 
 def _could_be_channel(name: str) -> bool:
-    """Not "#1" (a number) or "#ff8800" (a colour)."""
-    return not name.isdigit() and not _HEX_COLOUR.match(name)
+    """Not "#1" (a number), "#8-32" (a size) or "#ff8800" (a colour)."""
+    return not _SIZE.match(name) and not _HEX_COLOUR.match(name)
 
 
 def remove_unknown(answer: str, known: Collection[str] | None) -> tuple[str, list[str]]:

@@ -7,7 +7,7 @@ It follows plans 00 (shared architecture) and 21 (chatbots) of the RAG pipeline.
 **Talks to:** an OpenAI-compatible chat API (`LLM_URL`), an OpenAI-compatible embeddings
 API, an optional reranker, Qdrant, the topics/events JSON feed, SQLite (local file) or
 PostgreSQL (`DATABASE_URL`), optionally
-an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
+an OpenID Connect provider (Authentik), optionally EventManager, Part-DB (its MCP server) and Sentry.
 
 ## Files
 
@@ -40,6 +40,10 @@ an OpenID Connect provider (Authentik), optionally EventManager and Sentry.
 - `src/chat_hacksman/events.py`: `EventsTool`: the `find_events` tool over EventManager's
   query API (`EventsService`), upcoming, past or both; occurrences become numbered sources, and the model is told
   when EventManager had more than it returned.
+- `src/chat_hacksman/partdb.py`: `PartsTool`: the `find_parts` tool over Part-DB's MCP
+  server (`PartDbService`, a small MCP client on httpx; only `search_parts` is called).
+  `PROMPT_RULES` go in the prompt while the tool is offered (`ToolRunner.prompt_rules`).
+- `src/chat_hacksman/tools.py`: `ToolSet`: several `ToolRunner`s offered as one.
 - `src/chat_hacksman/models.py`: pydantic models for the API.
 - `src/chat_hacksman/sidebar.py`: the sidebar beside the chat: its default text and
   questions, and `clean_html` (an nh3 allowlist) for what admins save.

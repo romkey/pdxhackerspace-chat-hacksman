@@ -361,3 +361,33 @@ def test_events_settings_are_read() -> None:
 def test_bad_events_settings(env: dict[str, str], message: str) -> None:
     with pytest.raises(ConfigError, match=message):
         Settings.from_env(env)
+
+
+def test_partdb_is_off_by_default() -> None:
+    settings = Settings.from_env({})
+    assert settings.partdb_url is None
+    assert settings.partdb_timeout_seconds == 10.0
+
+
+@pytest.mark.parametrize("url", ["https://parts.example/", "https://parts.example/mcp"])
+def test_partdb_settings_are_read(url: str) -> None:
+    settings = Settings.from_env(
+        {"PARTDB_URL": url, "PARTDB_API_TOKEN": "tcp_x", "PARTDB_TIMEOUT_SECONDS": "4"}
+    )
+    assert settings.partdb_url == "https://parts.example"
+    assert settings.partdb_api_token == "tcp_x"  # noqa: S105 - a test value
+    assert "tcp_x" not in repr(settings)
+    assert settings.partdb_timeout_seconds == 4.0
+
+
+@pytest.mark.parametrize(
+    ("env", "message"),
+    [
+        ({"PARTDB_URL": "parts.example"}, "PARTDB_URL must be an http"),
+        ({"PARTDB_URL": "https://parts.example"}, "PARTDB_URL needs PARTDB_API_TOKEN"),
+        ({"PARTDB_TIMEOUT_SECONDS": "0"}, "PARTDB_TIMEOUT_SECONDS must be at least"),
+    ],
+)
+def test_bad_partdb_settings(env: dict[str, str], message: str) -> None:
+    with pytest.raises(ConfigError, match=message):
+        Settings.from_env(env)

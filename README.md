@@ -28,6 +28,7 @@ PostgreSQL if `DATABASE_URL` is set.
 | `src/chat_hacksman/storage.py` | The database: settings, history, feedback, events, LLM server status |
 | `src/chat_hacksman/database.py`, `migrations.py` | SQLite and PostgreSQL connections; the schema, migrated at startup |
 | `src/chat_hacksman/topics.py` | Fetches and caches the topics/events feed |
+| `src/chat_hacksman/partdb.py` | The `find_parts` tool: searches the parts inventory through Part-DB's MCP server |
 | `src/chat_hacksman/events.py` | The `find_events` tool: queries EventManager for past and upcoming events |
 | `src/chat_hacksman/slack_channels.py` | Keeps Slack channels that don't exist out of answers |
 | `src/chat_hacksman/models.py` | Pydantic request/response models |
@@ -67,7 +68,8 @@ A question goes through these steps:
    date, time and weekday (in `SPACE_TIMEZONE`) and the sources (marked as
    data) go to `POST {LLM_URL}/chat/completions`, and the answer streams
    back. With `EVENTS_API_URL` set, the model is offered a `find_events`
-   tool (see [Events](#events)). With no sources and no tool, the bot says
+   tool (see [Events](#events)); with `PARTDB_URL` set, a `find_parts` tool
+   (see [Parts inventory](#parts-inventory)). With no sources and no tool, the bot says
    it can't answer and gives next steps, without calling the model.
 6. **Check and record.** A Slack channel the answer names that isn't in
    the Slack ingester's channel directory in Qdrant (the model is given
@@ -103,6 +105,20 @@ page. If the LLM server refuses requests with tools (llama-server without
 `--jinja`), the chat is asked again without them, with the next few events
 as sources (and the last few, if the question is about the past);
 `EVENTS_MODE=prefetch` does that for every chat.
+
+### Parts inventory
+
+With `PARTDB_URL` and `PARTDB_API_TOKEN` set, the model can call
+`find_parts(query, limit)` to search the space's
+[Part-DB](https://docs.part-db.de/) for components: how many there are, where
+they're kept, and a link to each. The app calls the read-only `search_parts`
+tool of Part-DB's own MCP server; the model never reaches the tools there that
+change the inventory. Every word of the query must match; if no part has them
+all, parts with some of them are offered, marked as such. Rules for using the
+inventory are added to the prompt only while the tool is offered, so they
+also apply with a prompt saved in the UI. If Part-DB is down, the model is
+told so and says it can't check. Setup is in
+[docs/configuration.md](docs/configuration.md#parts-inventory).
 
 If Qdrant or the embedding server is unreachable, nothing is found and the
 bot says so; if the reranker is, the search order is used; if Qdrant can't
