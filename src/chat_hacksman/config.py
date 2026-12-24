@@ -230,6 +230,13 @@ def _timezone(env: Mapping[str, str], name: str, default: str) -> str:
     return value
 
 
+def _partdb_url(env: Mapping[str, str]) -> str | None:
+    """Part-DB's base URL; its MCP server is at /mcp there, and a URL
+    given with that is accepted too."""
+    url = _optional_url(env, "PARTDB_URL")
+    return url.removesuffix("/mcp") if url else None
+
+
 def _events_mode(env: Mapping[str, str]) -> EventsMode:
     value = env.get("EVENTS_MODE", "").strip().lower() or "tool"
     for mode in EVENTS_MODES:
@@ -349,6 +356,12 @@ class Settings:
     # to every chat's sources, for models that can't call tools.
     events_mode: EventsMode = "tool"
     events_prefetch_limit: int = 5
+    # Part-DB, for the find_parts tool, through its built-in MCP server.
+    # Unset: no tool.
+    partdb_url: str | None = None
+    partdb_api_token: str | None = field(default=None, repr=False)
+    # For a whole lookup, which takes several requests.
+    partdb_timeout_seconds: float = 10.0
     # The one local account; both or neither.
     local_login_username: str | None = None
     local_login_password: str | None = None
@@ -415,6 +428,13 @@ class Settings:
         oidc_client_id = _optional(env, "OIDC_CLIENT_ID")
         if bool(oidc_issuer) != bool(oidc_client_id):
             raise ConfigError("Set both OIDC_ISSUER and OIDC_CLIENT_ID, or neither")
+
+        partdb_url = _partdb_url(env)
+        partdb_api_token = _optional(env, "PARTDB_API_TOKEN")
+        if partdb_url and not partdb_api_token:
+            raise ConfigError(
+                "PARTDB_URL needs PARTDB_API_TOKEN: Part-DB's MCP server requires one"
+            )
 
         embedding_model = env.get("EMBEDDING_MODEL", "").strip() or cls.embedding_model
         prefix_text = env.get("EMBEDDING_QUERY_PREFIX")
@@ -497,6 +517,11 @@ class Settings:
             ),
             events_mode=_events_mode(env),
             events_prefetch_limit=_events_prefetch_limit(env),
+            partdb_url=partdb_url,
+            partdb_api_token=partdb_api_token,
+            partdb_timeout_seconds=_float(
+                env, "PARTDB_TIMEOUT_SECONDS", cls.partdb_timeout_seconds, minimum=0.1
+            ),
             local_login_username=local_username,
             local_login_password=local_password,
             oidc_issuer=oidc_issuer,

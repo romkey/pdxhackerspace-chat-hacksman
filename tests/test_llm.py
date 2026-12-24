@@ -532,6 +532,10 @@ class FakeTools:
     def definitions(self) -> list[dict[str, Any]]:
         return [{"type": "function", "function": {"name": "find_events", "parameters": {}}}]
 
+    @property
+    def prompt_rules(self) -> str:
+        return "Tool rules."
+
     def status_text(self, name: str) -> str:
         return f"Running {name}…"
 
@@ -615,6 +619,7 @@ def test_tool_calls_are_run_and_their_sources_added(mock_http: Callable[[Handler
     first, second = _bodies(seen)
     assert first["tools"] == tools.definitions
     assert first["tool_choice"] == "auto"
+    assert "Tool rules." in first["messages"][0]["content"]
     # Same system prompt both times, so the server can reuse its cache.
     assert first["messages"][0] == second["messages"][0]
     assistant, result_1, result_2 = second["messages"][-3:]

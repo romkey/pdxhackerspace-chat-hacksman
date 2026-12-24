@@ -83,12 +83,20 @@ from chat_hacksman.models import (
     UserSummary,
     WhoAmIResponse,
 )
+from chat_hacksman.partdb import SOURCE_NAME as PARTS_SOURCE
+from chat_hacksman.partdb import PartDbService, PartsTool
 from chat_hacksman.rag import RagService
 from chat_hacksman.rerank import Reranker
 from chat_hacksman.sidebar import DEFAULT_QUESTIONS, clean_html, clean_questions, default_html
-from chat_hacksman.slack_channels import channels_in_sources, prompt_note, remove_unknown
+from chat_hacksman.slack_channels import (
+    channels_in_sources,
+    labels_in_sources,
+    prompt_note,
+    remove_unknown,
+)
 from chat_hacksman.storage import Storage
 from chat_hacksman.timing import EVENTS, FINISH, LLM, REWRITE, TTFT, StageTimer
+from chat_hacksman.tools import ToolSet
 from chat_hacksman.topics import TopicsFetchError, TopicsService
 
 logger = logging.getLogger(__name__)
@@ -113,6 +121,8 @@ class Services:
     llm: LlmService
     # The find_events tool, if EVENTS_API_URL is set.
     events: EventsTool | None = None
+    # The find_parts tool, if PARTDB_URL is set.
+    parts: PartsTool | None = None
 
 
 def build_services(settings: Settings) -> Services:
@@ -135,6 +145,18 @@ def build_services(settings: Settings) -> Services:
             prefetch_limit=settings.events_prefetch_limit,
         )
         if settings.events_api_url
+        else None
+    )
+    parts = (
+        PartsTool(
+            service=PartDbService(
+                base_url=settings.partdb_url,
+                token=settings.partdb_api_token,
+                timeout_seconds=settings.partdb_timeout_seconds,
+            ),
+            tz=settings.tz,
+        )
+        if settings.partdb_url
         else None
     )
     return Services(
@@ -175,6 +197,7 @@ def build_services(settings: Settings) -> Services:
             extra_body=settings.llm_extra_body,
         ),
         events=events,
+        parts=parts,
     )
 
 
@@ -677,7 +700,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         saved = storage.get_sidebar()
         if saved is None:
             return SidebarContent(
-                html=default_html(config.bot_name),
+                html=default_html(config.bot_name, parts_inventory=svc.parts is not None),
                 questions=list(DEFAULT_QUESTIONS),
                 is_default=True,
             )
@@ -972,7 +995,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         rag_started = perf_counter()
         enabled = available_collections(settings.enabled_rag_collections)
         context = await svc.rag.retrieve(search_query, enabled_collections=enabled, timer=timer)
-        tools: ToolRunner | None = None
+        runners: list[ToolRunner] = []
         if svc.events is None:
             # Live facts come from the events feed, not the index.
             if _is_events_schedule_query(search_query) and not any(
@@ -997,8 +1020,11 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                 [debug.chunk_summary(chunk) for chunk in prefetched],
             )
         else:
-            tools = svc.events
+            runners.append(svc.events)
             debug.add("events", "The model may call find_events while answering")
+        if svc.parts is not None:
+            runners.append(svc.parts)
+            debug.add("parts", "The model may call find_parts while answering")
         # The directory is read from Qdrant; never fail a chat over it.
         slack_channels = svc.rag.slack_channels() if enabled else None
         debug.add(
@@ -1028,7 +1054,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             rewrite_latency_ms=rewrite_latency_ms,
             rag_latency_ms=(perf_counter() - rag_started) * 1000.0,
             now=now,
-            tools=tools,
+            tools=ToolSet(tuple(runners)) if runners else None,
             timer=timer,
             slack_channels=slack_channels,
             trace=debug.current(),
@@ -1048,7 +1074,11 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         timer = prepared.timer
         if prepared.slack_channels is not None:
             # The sources' own channels exist too, whatever the directory says.
-            known = prepared.slack_channels | channels_in_sources(prepared.context)
+            known = (
+                prepared.slack_channels
+                | channels_in_sources(prepared.context)
+                | labels_in_sources(prepared.context, PARTS_SOURCE)
+            )
             answer, unknown = remove_unknown(answer, known)
             if unknown:
                 debug.add("slack", "Removed channel names that don't exist", sorted(unknown))

@@ -557,6 +557,11 @@ class EventsTool:
     def definitions(self) -> list[dict[str, Any]]:
         return [FIND_EVENTS_TOOL]
 
+    @property
+    def prompt_rules(self) -> str:
+        """Nothing more: llm.ANSWERING_RULES cover the calendar."""
+        return ""
+
     def status_text(self, name: str) -> str:
         return CHECKING if name == TOOL_NAME else "Looking that up…"
 

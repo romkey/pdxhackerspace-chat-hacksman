@@ -113,3 +113,11 @@ def test_members_read_the_sidebar_and_only_admins_change_it(
         data = bob.get("/api/sidebar").json()
         assert data["html"] == "<p>Mine</p>"
         assert data["updated_by"] == "alice"
+
+
+def test_the_default_text_names_the_parts_inventory_only_when_there_is_one(
+    make_client: MakeClient,
+) -> None:
+    assert "parts inventory" not in default_html("Bot")
+    with make_client(partdb_url="http://parts.local", partdb_api_token="t") as client:  # noqa: S106
+        assert "parts inventory" in client.get("/api/sidebar").json()["html"]

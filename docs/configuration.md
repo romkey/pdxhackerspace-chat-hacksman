@@ -100,6 +100,33 @@ upcoming events from the topics feed as before.
 | `EVENTS_MODE` | `tool` | `tool`: the model calls `find_events` when it needs to. `prefetch`: no tool; the next `EVENTS_PREFETCH_LIMIT` events are added to every chat's sources, for models or servers that can't call tools (the most recent past ones too when the question's words are about the past, such as "last" or "ago"). In `tool` mode, a server that refuses a request with tools gets the prefetch for that chat |
 | `EVENTS_PREFETCH_LIMIT` | `5` | Events prefetched, 1-20 |
 
+## Parts inventory
+
+The `find_parts` tool, answering questions about electronic components and
+other parts from [Part-DB](https://docs.part-db.de/), through its built-in
+MCP server at `{PARTDB_URL}/mcp`. Unset, there is no such tool.
+
+In Part-DB (2.14.1 or later):
+
+1. Turn the MCP server on: System settings > AI > Enable MCP endpoint, or
+   `MCP_ENABLED=1` in its environment. Leave MCP editing off; the bot only
+   searches.
+2. Create an API token with the Read-Only scope, for a user with the "Use MCP
+   tools" permission who can read parts. Members see whatever parts that
+   user can see.
+3. If the log says HTTP 403 with a good token, check `TRUSTED_HOSTS` in
+   Part-DB includes the host name in `PARTDB_URL`.
+
+The model must be able to call tools. `EVENTS_MODE=prefetch` has no
+equivalent for parts: `find_parts` is still offered in that mode, and if the
+LLM server refuses tools, answers come without the inventory.
+
+| Variable | Default | Meaning |
+|----------|---------|---------|
+| `PARTDB_URL` | unset | Part-DB's base URL, e.g. `https://parts.example.org`. Answers link to `{PARTDB_URL}/part/<id>/info`, so use the address members open |
+| `PARTDB_API_TOKEN` | unset | Secret. Part-DB API token; required with `PARTDB_URL` |
+| `PARTDB_TIMEOUT_SECONDS` | `10` | For a whole lookup (several requests), at least 0.1 |
+
 ## Qdrant (retrieval)
 
 The collections and payload come from the shared RAG pipeline: each point

@@ -7,6 +7,20 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+### Added
+
+- The parts inventory: with `PARTDB_URL` and `PARTDB_API_TOKEN` set, the
+  model can call `find_parts` to look up electronic components and other
+  parts in Part-DB: how many there are, where they're kept, and a link to
+  each. It uses Part-DB's built-in MCP server (2.14.1 or later), read-only.
+  The prompt gains rules for it while the tool is offered, and the default
+  sidebar lists it. `PARTDB_TIMEOUT_SECONDS` limits each lookup.
+
+### Fixed
+
+- A screw size such as "#8-32" in an answer is no longer taken for a Slack
+  channel that doesn't exist.
+
 ## [0.18.0] - 2026-12-17
 
 ### Added

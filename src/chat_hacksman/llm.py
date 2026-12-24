@@ -33,9 +33,10 @@ Rules for every answer:
 the answer, say so and give the next step: a Slack channel, a wiki page, a \
 contact route, or the open house.
 - The sources are of several kinds: the wiki, policies and signs, manuals, \
-the events calendar, the library catalog (books, ebooks, audiobooks) and Slack \
-discussions. Give the main answer from the most authoritative, then add what \
-the other kinds contribute: a book, ebook or audiobook on the subject, a Slack \
+the events calendar, the library catalog (books, ebooks, audiobooks), Slack \
+discussions and, when you have a tool for it, the parts inventory. Give the \
+main answer from the most authoritative, then add what the other kinds \
+contribute: a book, ebook or audiobook on the subject, a Slack \
 discussion with practical experience, a related event. Use every kind that has \
 something good and say which kind each is. Leave out a kind whose sources are \
 weak or off the subject; never pad an answer to cover it.
@@ -102,11 +103,18 @@ class ToolOutcome:
 
 
 class ToolRunner(Protocol):
-    """Tools the model may call during a chat (events.EventsTool)."""
+    """Tools the model may call during a chat (events.EventsTool,
+    partdb.PartsTool, or both in a tools.ToolSet)."""
 
     @property
     def definitions(self) -> list[dict[str, Any]]:
         """The `tools` of a chat completion request."""
+        ...
+
+    @property
+    def prompt_rules(self) -> str:
+        """Rules for using the tools, for the system prompt whenever they
+        are offered; may be empty."""
         ...
 
     def status_text(self, name: str) -> str:
@@ -544,7 +552,10 @@ class LlmService:
         history: list[ChatTurn],
         now: datetime | None,
         notes: str = "",
+        tools: ToolRunner | None = None,
     ) -> list[dict[str, Any]]:
+        if tools is not None:
+            notes = "\n\n".join(part for part in (tools.prompt_rules, notes) if part)
         system = build_system_prompt(settings.system_prompt, context, now, notes)
         return [
             {"role": "system", "content": system},
@@ -597,7 +608,7 @@ class LlmService:
         without tools."""
         logger.warning(
             "The LLM server refused a request with tools (%s); answering without them. "
-            "Set EVENTS_MODE=prefetch if it can't call tools.",
+            "If it can't call tools, set EVENTS_MODE=prefetch and unset PARTDB_URL.",
             error,
         )
         context.extend(await tools.prefetch(question))
@@ -650,6 +661,7 @@ class LlmService:
             history=turns,
             now=now,
             notes=notes,
+            tools=tools,
         )
         offered = tools
         rounds = 0
@@ -804,6 +816,7 @@ class LlmService:
             history=turns,
             now=now,
             notes=notes,
+            tools=tools,
         )
         offered = tools
         rounds = 0
