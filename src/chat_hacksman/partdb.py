@@ -151,15 +151,23 @@ def parse_arguments(raw: str) -> PartQuery:
     return PartQuery(query.strip()[:MAX_QUERY_CHARS].strip(), max(1, min(MAX_LIMIT, limit)))
 
 
+# Plurals whose singular changes: what the two have in common. Not a rule
+# for every "-ves": "val" for valves would find every "value".
+IRREGULAR_STEMS = {"shelves": "shel", "knives": "kni"}
+
+
 def stem(word: str) -> str:
     """A word without its English plural ending. Part-DB finds words
     inside longer ones, so the shorter form finds both."""
     lower = word.lower()
     if not word.isalpha() or len(word) <= 3 or not lower.endswith("s") or lower.endswith("ss"):
         return word
+    if lower in IRREGULAR_STEMS:
+        return IRREGULAR_STEMS[lower]
     if lower.endswith("ies") and len(word) > 5:
         return word[:-3]
-    if lower.endswith(("ches", "shes", "xes", "sses")):
+    if lower.endswith(("ches", "shes", "xes", "ses", "zes")) and len(word) > 4:
+        # lenses -> lens; fuses -> fus, which is in "fuse" too.
         return word[:-2]
     return word[:-1]
 
@@ -267,6 +275,9 @@ def part_chunk(part: dict[str, Any], base_url: str, fetched_at: datetime) -> Con
         "updated_at": fetched_at.isoformat(timespec="minutes"),
         "tier": "member",
         "authority": 4,
+        "storage_locations": [
+            name for lot in lots[:MAX_LOTS] if (name := _name(lot, "storage_location"))
+        ],
     }
     if part_id:
         metadata["doc_id"] = f"part-{part_id}"
@@ -425,8 +436,9 @@ class PartDbSession:
         if "Mcp-Session-Id" not in self.headers:
             return
         try:
-            await self.client.delete(self.url, headers=self.headers, timeout=CLOSE_TIMEOUT_SECONDS)
-        except httpx.HTTPError as exc:
+            async with asyncio.timeout(CLOSE_TIMEOUT_SECONDS):
+                await self.client.delete(self.url, headers=self.headers)
+        except (httpx.HTTPError, TimeoutError) as exc:
             logger.debug("Ending the Part-DB session failed: %s", type(exc).__name__)
 
     async def search(self, words: list[str]) -> list[dict[str, Any]]:
@@ -477,14 +489,18 @@ class PartDbService:
 
     @asynccontextmanager
     async def _session(self) -> AsyncIterator[PartDbSession]:
+        """An open session, with the lookup's time limit on opening and
+        using it. Closing it is outside the limit, so a slow goodbye can't
+        throw away an answer that came in time."""
         headers = {"Accept": "application/json, text/event-stream"}
         if self.token:
             headers["Authorization"] = f"Bearer {self.token}"
         async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
             session = PartDbSession(client, f"{self.base_url}{MCP_PATH}", headers)
             try:
-                await session.open()
-                yield session
+                async with asyncio.timeout(self.timeout_seconds):
+                    await session.open()
+                    yield session
             finally:
                 await session.close()
 
@@ -492,7 +508,7 @@ class PartDbService:
         """The parts with every word, else those with some of them. Raises
         PartDbError if Part-DB can't be asked."""
         try:
-            async with asyncio.timeout(self.timeout_seconds), self._session() as session:
+            async with self._session() as session:
                 parts = await session.search(words)
                 if parts or len(words) < 2:
                     return FoundParts(rank(parts, words))

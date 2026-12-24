@@ -83,16 +83,15 @@ from chat_hacksman.models import (
     UserSummary,
     WhoAmIResponse,
 )
-from chat_hacksman.partdb import SOURCE_NAME as PARTS_SOURCE
 from chat_hacksman.partdb import PartDbService, PartsTool
 from chat_hacksman.rag import RagService
 from chat_hacksman.rerank import Reranker
 from chat_hacksman.sidebar import DEFAULT_QUESTIONS, clean_html, clean_questions, default_html
 from chat_hacksman.slack_channels import (
     channels_in_sources,
-    labels_in_sources,
     prompt_note,
     remove_unknown,
+    storage_labels,
 )
 from chat_hacksman.storage import Storage
 from chat_hacksman.timing import EVENTS, FINISH, LLM, REWRITE, TTFT, StageTimer
@@ -1077,7 +1076,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
             known = (
                 prepared.slack_channels
                 | channels_in_sources(prepared.context)
-                | labels_in_sources(prepared.context, PARTS_SOURCE)
+                | storage_labels(prepared.context)
             )
             answer, unknown = remove_unknown(answer, known)
             if unknown:

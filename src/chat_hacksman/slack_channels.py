@@ -51,15 +51,15 @@ def channels_in_sources(context: Iterable[ContextChunk]) -> set[str]:
     return names
 
 
-def labels_in_sources(context: Iterable[ContextChunk], source: str) -> set[str]:
-    """Words like "#B7" in the text of sources from `source`, for one that
-    writes labels that way (storage locations), so they aren't taken for
-    channels."""
+def storage_labels(context: Iterable[ContextChunk]) -> set[str]:
+    """Words like "#B7-x" in the names of the storage locations of parts
+    (their storage_locations), so they aren't taken for channels. Nothing
+    else a part says counts: its notes may name a channel that is gone."""
     return {
         normalize(match.group(2) or match.group(4))
         for chunk in context
-        if chunk.metadata.get("source") == source
-        for match in _REFERENCE.finditer(chunk.text)
+        for name in chunk.metadata.get("storage_locations") or ()
+        for match in _REFERENCE.finditer(str(name))
     }
 
 

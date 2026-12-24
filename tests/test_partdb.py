@@ -11,8 +11,10 @@ from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
+from httpx import AsyncClient  # The real class, also while mock_http replaces it.
 
 from chat_hacksman import debug
+from chat_hacksman import partdb as partdb_module
 from chat_hacksman.events import EventsService, EventsTool
 from chat_hacksman.llm import ToolOutcome
 from chat_hacksman.partdb import (
@@ -257,6 +259,20 @@ def test_a_slow_lookup_is_given_up(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "could not be reached" in outcome.text
 
 
+def test_a_slow_goodbye_does_not_lose_the_answer(
+    partdb: FakePartDb, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def hang(*args: Any, **kwargs: Any) -> httpx.Response:
+        await asyncio.sleep(30)
+        raise AssertionError
+
+    partdb.results = {"ESP32": [part()]}
+    monkeypatch.setattr(AsyncClient, "delete", hang)
+    monkeypatch.setattr(partdb_module, "CLOSE_TIMEOUT_SECONDS", 0.6)
+    outcome = asyncio.run(tool(0.5).run("find_parts", '{"query": "ESP32"}', 1))
+    assert len(outcome.chunks) == 1
+
+
 def test_stock() -> None:
     uncounted = {"amount": 0, "instock_unknown": True}
     assert stock_text(part(total_instock=2.5, partUnit={"name": "Meter", "unit": "m"})) == "2.5 m"
@@ -290,6 +306,26 @@ def test_words() -> None:
         "gps",
     ]
     assert len(search_words("a b c d e f g")) == 5
+
+
+@pytest.mark.parametrize(
+    ("plural", "singular"),
+    [
+        ("lenses", "lens"),
+        ("buses", "bus"),
+        ("gases", "gas"),
+        ("fuses", "fuse"),
+        ("cases", "case"),
+        ("shelves", "shelf"),
+        ("knives", "knife"),
+        ("valves", "valve"),
+        ("axes", "axe"),
+        ("resistors", "resistor"),
+    ],
+)
+def test_a_stem_is_in_both_singular_and_plural(plural: str, singular: str) -> None:
+    assert stem(plural) in singular
+    assert stem(plural) in plural
 
 
 def test_ranking_prefers_whole_words_then_stock() -> None:
@@ -339,7 +375,14 @@ def test_a_chat_answers_from_the_inventory(
     monkeypatch.setattr(RagService, "slack_channels", lambda self: frozenset({"laser"}))
     place = {"name": "Bin #B7-x", "full_path": "Bin #B7-x"}
     fake = FakePartDb(
-        results={"ESP32": [part(partLots=[{"amount": 5, "storage_location": place}])]}
+        results={
+            "ESP32": [
+                part(
+                    comment="Ask in #old-parts",
+                    partLots=[{"amount": 5, "storage_location": place}],
+                )
+            ]
+        }
     )
     bodies: list[dict[str, Any]] = []
 
@@ -350,7 +393,7 @@ def test_a_chat_answers_from_the_inventory(
         bodies.append(body)
         if refuse_tools and "tools" in body:
             return httpx.Response(400, text="no tools here")
-        message: dict[str, Any] = {"content": "Five, in Bin #B7-x [1]."}
+        message: dict[str, Any] = {"content": "Five, in Bin #B7-x; ask in #old-parts [1]."}
         if "tools" in body and body["messages"][-1]["role"] == "user":
             call = {"name": "find_parts", "arguments": '{"query": "ESP32"}'}
             message = {"content": None, "tool_calls": [{"id": "c", "function": call}]}
@@ -372,8 +415,9 @@ def test_a_chat_answers_from_the_inventory(
         assert PROMPT_RULES not in bodies[1]["messages"][0]["content"]
         assert body["answered"] is False
         return
-    # A location written like a channel is left alone.
-    assert body["answer"] == "Five, in Bin #B7-x [1]."
+    # A location written like a channel is left alone; a channel named only
+    # in a part's notes is not.
+    assert body["answer"] == "Five, in Bin #B7-x; ask in the space's Slack [1]."
     assert body["citations"] == [1]
     assert body["context"][0]["collection"] == "parts inventory"
 
