@@ -7,6 +7,8 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-25
+
 ### Added
 
 - The parts inventory: with `PARTDB_URL` and `PARTDB_API_TOKEN` set, the
