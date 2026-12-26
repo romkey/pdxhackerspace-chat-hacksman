@@ -43,6 +43,7 @@ from chat_hacksman.auth import (
     new_session_token,
     safe_next,
 )
+from chat_hacksman.citations import renumber_citations
 from chat_hacksman.config import Settings
 from chat_hacksman.database import open_database
 from chat_hacksman.events import EventsService, EventsTool
@@ -53,7 +54,6 @@ from chat_hacksman.llm import (
     StreamState,
     ToolActivity,
     ToolRunner,
-    renumber_citations,
 )
 from chat_hacksman.models import (
     AppSettings,

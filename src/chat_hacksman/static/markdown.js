@@ -7,7 +7,7 @@
 // blockquotes, tables, rules, links and bare URLs. Citations like [2]
 // become links to the turn's source list when a citeHref callback is given.
 //
-// A citeNumber callback changes the number shown. llm.py finds citations by
+// A citeNumber callback changes the number shown. citations.py finds citations by
 // the same rules; keep them in step.
 //
 // renderMarkdown(text, {citeHref, citeNumber}) returns a DocumentFragment.
@@ -167,10 +167,11 @@
           continue;
         }
 
-        if ((m = /^<(https?:\/\/[^\s>]+)>/.exec(rest)) || (m = /^https?:\/\/[^\s<]+/.exec(rest))) {
+        if ((m = /^<(https?:\/\/[^\s>]+)>/.exec(rest)) || (m = /^https?:\/\/[^\s<[\]`\\]+/.exec(rest))) {
           let url = m[1] || m[0];
           let consumed = m[0].length;
           if (!m[1]) {
+            // Brackets end it: a citation may follow with no space.
             // Leave trailing punctuation (and an unbalanced ')') outside the link.
             const trimmed = url.replace(/[.,;:!?'"*_]+$/, "");
             consumed -= url.length - trimmed.length;
@@ -181,7 +182,7 @@
             }
           }
           const href = safeUrl(url);
-          if (href && (i === 0 || /[\s(<"']/.test(text[i - 1]))) {
+          if (href && (m[1] || i === 0 || /[\s(<"']/.test(text[i - 1]))) {
             flush();
             out.push(link(href, [doc.createTextNode(url)]));
             i += consumed;

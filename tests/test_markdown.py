@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from chat_hacksman.llm import citations
+from chat_hacksman.citations import citations
 from tests.conftest import MakeClient
 
 NODE = shutil.which("node")
@@ -79,7 +79,7 @@ def test_citations_can_be_shown_with_another_number() -> None:
         ("A [3] and [1, 2].\n\n- **b [4]**\n- c [3]", [3, 1, 2, 4]),
         ("| a [2] | b |\n|---|---|\n| [5] | `x[1]` |", [2, 5]),
         ("A [2](https://x.org/a[7]) and [wiki](https://x.org/b[8])[3].", [2, 3]),
-        ("See https://x.org/a[7] and <https://x.org/b[8]>, [4].", [4]),
+        ("See https://x.org/a[7] and <https://x.org/b[8]>[4].", [7, 4]),
         ("A stray ` here [2]\nand ` there [3].\n\n``x ` y[9]`` [1].", [2, 3, 1]),
         ("\\[9] \\` [1] ` [2]", [1, 2]),
         ("```python title=x[8]\ny[9]\n```\n[2]", [2]),
@@ -88,6 +88,11 @@ def test_citations_can_be_shown_with_another_number() -> None:
         ("1. Run:\n   ```sh\n   a[9]\n   ```\n   then [2]", [2]),
         ("> ```\n> a[9]\n> ```\n> then [2]", [2]),
         ("```\na[9]", []),
+        ("> ```\n> a[9]\n\nafter [2]", [2]),
+        ("- ```\n  a[9]\n\nafter [2]", [2]),
+        ("    ```\n    a [3]\n    ```\n[2]", [3, 2]),
+        ("**https://x.org/a**[2] (https://x.org/b)[3] ~https://x.org/c[4]", [2, 3, 4]),
+        ("| a ` [2] | b ` [3] |\n|---|---|\n| c | [4] |", [2, 3, 4]),
     ],
 )
 def test_the_page_and_the_server_find_the_same_citations(text: str, expected: list[int]) -> None:
