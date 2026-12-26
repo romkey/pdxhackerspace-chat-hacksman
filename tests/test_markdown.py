@@ -17,10 +17,10 @@ HARNESS = Path(__file__).parent / "markdown_harness.js"
 needs_node = pytest.mark.skipif(NODE is None, reason="needs node")
 
 
-def render(markdown: str) -> str:
+def render(markdown: str, *args: str) -> str:
     assert NODE is not None
     result = subprocess.run(  # noqa: S603 - fixed command, input on stdin
-        [NODE, str(HARNESS)], input=markdown, capture_output=True, text=True, check=True
+        [NODE, str(HARNESS), *args], input=markdown, capture_output=True, text=True, check=True
     )
     return result.stdout
 
@@ -60,6 +60,14 @@ def test_citations_link_to_known_sources() -> None:
     html = render("Needs training [1]. See also [2, 3].")
     assert '<sup class="cite">[<a href="#source-1">1</a>]</sup>' in html
     assert '<sup class="cite">[<a href="#source-2">2</a>, 3]</sup>' in html
+
+
+@needs_node
+def test_citations_can_be_shown_with_another_number() -> None:
+    html = render("Needs training [1]. See also [2, 3]; `pins[1]`.", "renumber")
+    assert '<sup class="cite">[<a href="#source-2">2</a>]</sup>' in html
+    assert '<sup class="cite">[3, 4]</sup>' in html
+    assert "<code>pins[1]</code>" in html
 
 
 @needs_node

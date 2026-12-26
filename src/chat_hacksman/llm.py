@@ -78,7 +78,14 @@ Rewrite the user's last message as one standalone search query, using the \
 conversation only to fill in what the message refers to. Reply with the query \
 alone, no quotes or explanation. If the message already stands alone, repeat it."""
 
-_CITATION = re.compile(r"\[(\d{1,3})\]")
+# A citation, [2] or [2, 5], as static/markdown.js reads it; or code (fenced or
+# inline), matched first so that an index like pins[2] in it is left alone.
+_CODE_OR_CITATION = re.compile(
+    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^\s*(?P=fence)|\Z)"
+    r"|(?P<ticks>(?<!`)`+(?!`)).*?(?<!`)(?P=ticks)(?!`)"
+    r"|(?<!\\)\[(?P<numbers>\d{1,3}(?:\s*,\s*\d{1,3})*)\]",
+    re.DOTALL | re.MULTILINE,
+)
 
 
 class LlmError(RuntimeError):
@@ -334,8 +341,32 @@ def build_system_prompt(
 
 def citations(answer: str, source_count: int) -> list[int]:
     """The source numbers the answer cites that exist, in order, once each."""
-    found = (int(match) for match in _CITATION.findall(answer))
+    found = (
+        int(number)
+        for match in _CODE_OR_CITATION.finditer(answer)
+        if match["numbers"]
+        for number in match["numbers"].split(",")
+    )
     return list(dict.fromkeys(n for n in found if 1 <= n <= source_count))
+
+
+def renumber_citations(
+    answer: str, context: list[ContextChunk]
+) -> tuple[str, list[ContextChunk], list[int]]:
+    """The answer with its citations numbered 1, 2, 3... in the order they
+    first appear, the sources reordered to match (the cited ones, then the
+    rest), and the numbers now cited. A number with no source stays as it is."""
+    cited = citations(answer, len(context))
+    new_numbers = {old: new for new, old in enumerate(cited, start=1)}
+
+    def replace(match: re.Match[str]) -> str:
+        if not match["numbers"]:
+            return match[0]
+        return re.sub(r"\d+", lambda n: str(new_numbers.get(int(n[0]), n[0])), match[0])
+
+    sources = [context[n - 1] for n in cited]
+    sources += [chunk for n, chunk in enumerate(context, start=1) if n not in new_numbers]
+    return _CODE_OR_CITATION.sub(replace, answer), sources, list(new_numbers.values())
 
 
 def _ms(value: Any) -> float | None:

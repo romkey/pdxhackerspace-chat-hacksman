@@ -192,8 +192,9 @@ class ChatResponse(BaseModel):
     answer: str
     # The standalone query searched for (the question, rewritten with the history).
     search_query: str = ""
+    # The sources: those the answer cites, in the order it cites them, then the rest.
     context: list[ContextChunk] = Field(default_factory=list)
-    # Numbers (1-based, into context) of the sources the answer cites.
+    # Numbers (1-based, into context) of the sources the answer cites: 1, 2, 3...
     citations: list[int] = Field(default_factory=list)
     # Whether the answer came from the sources: there were some and it cites them.
     answered: bool = False

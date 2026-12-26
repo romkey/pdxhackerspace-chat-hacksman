@@ -7,7 +7,9 @@
 // blockquotes, tables, rules, links and bare URLs. Citations like [2]
 // become links to the turn's source list when a citeHref callback is given.
 //
-// renderMarkdown(text, {citeHref}) returns a DocumentFragment.
+// A citeNumber callback changes the number shown.
+//
+// renderMarkdown(text, {citeHref, citeNumber}) returns a DocumentFragment.
 // Also loadable in Node (module.exports) with a document passed in.
 
 (function (root) {
@@ -71,6 +73,7 @@
 
   function makeRenderer(doc, options) {
     const citeHref = options.citeHref || null;
+    const citeNumber = options.citeNumber || ((n) => n);
 
     function el(tag, className) {
       const node = doc.createElement(tag);
@@ -134,7 +137,7 @@
 
         if ((m = /^\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]/.exec(rest))) {
           flush();
-          const numbers = m[1].split(",").map((n) => Number(n.trim()));
+          const numbers = m[1].split(",").map((n) => citeNumber(Number(n.trim())));
           const sup = el("sup", "cite");
           sup.append("[");
           numbers.forEach((n, index) => {

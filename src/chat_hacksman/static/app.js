@@ -1125,7 +1125,16 @@ function updateTurn(turn) {
     const cited = new Set(turn.citations || []);
     const citeHref = (n) =>
       cited.has(n) && (turn.sources || [])[n - 1] ? `#${sourceId(turn.index, n)}` : null;
-    view.body.append(renderMarkdown(turn.answer, { citeHref }));
+    // The finished answer comes numbered 1, 2, 3... in the order of its
+    // citations; number them the same way while it is still being written.
+    const numbers = new Map();
+    const citeNumber = (n) => {
+      if (turn.pending && !numbers.has(n)) {
+        numbers.set(n, numbers.size + 1);
+      }
+      return numbers.get(n) ?? n;
+    };
+    view.body.append(renderMarkdown(turn.answer, { citeHref, citeNumber }));
   } else if (turn.pending) {
     const waiting = document.createElement("p");
     waiting.className = "msg-pending";
