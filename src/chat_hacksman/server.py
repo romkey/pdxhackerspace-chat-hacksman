@@ -43,6 +43,7 @@ from chat_hacksman.auth import (
     new_session_token,
     safe_next,
 )
+from chat_hacksman.citations import renumber_citations
 from chat_hacksman.config import Settings
 from chat_hacksman.database import open_database
 from chat_hacksman.events import EventsService, EventsTool
@@ -53,7 +54,6 @@ from chat_hacksman.llm import (
     StreamState,
     ToolActivity,
     ToolRunner,
-    citations,
 )
 from chat_hacksman.models import (
     AppSettings,
@@ -1067,7 +1067,7 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         llm_result: LlmResult | None,
         username: str | None,
     ) -> ChatResponse:
-        """Step 6 and the log: check citations, then record the chat and its
+        """Step 6 and the log: check and renumber citations, then record the chat and its
         timings. The timings stop before the database writes, so a saved
         chat holds the same timings as the response."""
         timer = prepared.timer
@@ -1085,19 +1085,20 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                     "Answer named Slack channels that don't exist; removed: %s",
                     ", ".join(f"#{name}" for name in unknown),
                 )
+        # From here on the sources are in the order the answer cites them.
+        answer, context, cited = renumber_citations(answer, prepared.context)
         if llm_result is not None:
             if llm_result.first_token_ms is not None:
                 timer.add(TTFT, llm_result.first_token_ms)
             for phase, ms in llm_result.phases.items():
                 timer.add(f"{LLM}:{phase}", ms)
         with timer.stage(FINISH):
-            response = _response(request, prepared, answer, llm_result)
+            response = _response(request, prepared, answer, context, cited, llm_result)
         response.timings = record_timings(timer)
         response.timing_stats = storage.get_timing_stats()
         if prepared.trace is not None:
             response.debug = prepared.trace.result()
         if not request.temporary_chat:
-            context = prepared.context
             response.history_id = (
                 storage.append_history(
                     provider="openai",
@@ -1122,10 +1123,10 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
         request: ChatRequest,
         prepared: Prepared,
         answer: str,
+        context: list[ContextChunk],
+        cited: list[int],
         llm_result: LlmResult | None,
     ) -> ChatResponse:
-        context = prepared.context
-        cited = citations(answer, len(context))
         answered = bool(context) and bool(cited)
         metrics: dict[str, Any] = {
             "total_latency_ms": round(prepared.timer.elapsed_ms(), 2),
@@ -1197,7 +1198,10 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                     if isinstance(piece, ToolActivity):
                         yield line({"type": "tool", "name": piece.name, "text": piece.text})
                     else:
-                        yield line({"type": "delta", "text": piece})
+                        # How many sources there are so far (tools add some), so
+                        # the page can tell which citations are real.
+                        count = len(prepared.context)
+                        yield line({"type": "delta", "text": piece, "sources": count})
         except LlmError as exc:
             logger.warning("Streamed chat failed: %s", exc)
             yield line({"type": "error", **failure(prepared.timer, str(exc), prepared.trace)})

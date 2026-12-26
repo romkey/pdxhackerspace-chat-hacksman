@@ -120,4 +120,4 @@ def test_the_default_text_names_the_parts_inventory_only_when_there_is_one(
 ) -> None:
     assert "parts inventory" not in default_html("Bot")
     with make_client(partdb_url="http://parts.local", partdb_api_token="t") as client:  # noqa: S106
-        assert "parts inventory" in client.get("/api/sidebar").json()["html"]
+        assert "Part-DB, the parts inventory" in client.get("/api/sidebar").json()["html"]

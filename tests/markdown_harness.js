@@ -85,4 +85,13 @@ const { renderMarkdown } = require(
 );
 const source = require("node:fs").readFileSync(0, "utf8");
 const citeHref = (n) => (n <= 2 ? `#source-${n}` : null);
-process.stdout.write(renderMarkdown(source, { citeHref }, doc).html);
+// With "renumber", citations are shown one higher than written.
+const citeNumber = process.argv[2] === "renumber" ? (n) => n + 1 : undefined;
+if (process.argv[2] === "numbers") {
+  // Only the numbers it takes for citations, in order.
+  const seen = [];
+  renderMarkdown(source, { citeNumber: (n) => (seen.push(n), n) }, doc);
+  process.stdout.write(JSON.stringify(seen));
+} else {
+  process.stdout.write(renderMarkdown(source, { citeHref, citeNumber }, doc).html);
+}

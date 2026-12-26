@@ -74,7 +74,8 @@ A question goes through these steps:
 6. **Check and record.** A Slack channel the answer names that isn't in
    the Slack ingester's channel directory in Qdrant (the model is given
    that list too) is replaced by "the space's Slack". The answer counts
-   as answered if it cites a source. The question, answer, retrieved document IDs, topics and
+   as answered if it cites a source, and its citations are renumbered 1, 2, 3...
+   in the order they appear. The question, answer, retrieved document IDs, topics and
    whether it was answered are saved (never who asked), unless it's a
    temporary chat. `GET /api/reports/unanswered` is the to-do list for the
    wiki.

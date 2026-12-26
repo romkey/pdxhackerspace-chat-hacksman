@@ -140,11 +140,11 @@ def test_next_training_is_answered_from_the_calendar(
         ).json()
         rows = client.get("/api/history?limit=1").json()
 
-    assert body["answer"] == "Saturday, December 12 at 2 PM [2]."
-    assert body["citations"] == [2]
+    assert body["answer"] == "Saturday, December 12 at 2 PM [1]."
+    assert body["citations"] == [1]
     assert body["answered"] is True
-    assert [chunk["collection"] for chunk in body["context"]] == ["hs_member", "events calendar"]
-    assert body["context"][1]["metadata"]["url"].endswith("intro-glowforge-2026-12-12")
+    assert [chunk["collection"] for chunk in body["context"]] == ["events calendar", "hs_member"]
+    assert body["context"][0]["metadata"]["url"].endswith("intro-glowforge-2026-12-12")
     (request,) = fakes.events_requests
     assert dict(request.url.params) == {
         "direction": "upcoming",
@@ -271,11 +271,11 @@ def test_streamed_chat_shows_the_lookup_and_drops_the_preamble(
     assert [event["type"] for event in events] == ["delta", "tool", "delta", "done"]
     assert events[1] == {"type": "tool", "name": "find_events", "text": "Checking the calendar…"}
     done = events[-1]
-    assert done["answer"] == "Saturday, December 12 at 2 PM [2]."
-    assert done["citations"] == [2]
+    assert done["answer"] == "Saturday, December 12 at 2 PM [1]."
+    assert done["citations"] == [1]
     assert done["answered"] is True
     assert len(done["context"]) == 2
-    assert rows[0]["answer"] == "Saturday, December 12 at 2 PM [2]."
+    assert rows[0]["answer"] == "Saturday, December 12 at 2 PM [1]."
     assert fakes.llm_bodies[1]["messages"][-2]["content"] == "Let me look. "
 
 
@@ -336,7 +336,7 @@ def test_prefetch_mode_adds_the_next_events_and_offers_no_tools(
     assert "tools" not in llm_body
     assert "Intro to the Glowforge" in llm_body["messages"][0]["content"]
     assert dict(fakes.events_requests[0].url.params) == {"direction": "upcoming", "limit": "2"}
-    assert [chunk["collection"] for chunk in body["context"]] == ["hs_member", "events calendar"]
+    assert [chunk["collection"] for chunk in body["context"]] == ["events calendar", "hs_member"]
     assert "events" in body["timings"]
 
 

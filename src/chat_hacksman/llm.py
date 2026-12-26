@@ -9,7 +9,6 @@ wrapped in a <source> element so the model can tell data from instructions.
 import asyncio
 import json
 import logging
-import re
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -77,8 +76,6 @@ REWRITE_PROMPT = """\
 Rewrite the user's last message as one standalone search query, using the \
 conversation only to fill in what the message refers to. Reply with the query \
 alone, no quotes or explanation. If the message already stands alone, repeat it."""
-
-_CITATION = re.compile(r"\[(\d{1,3})\]")
 
 
 class LlmError(RuntimeError):
@@ -330,12 +327,6 @@ def build_system_prompt(
         f"{ANSWERING_RULES}\n\n{bot_prompt.strip()}\n\n{extra}Now: {format_now(moment)}.\n\n"
         f"Sources:\n{sources or '(none)'}"
     )
-
-
-def citations(answer: str, source_count: int) -> list[int]:
-    """The source numbers the answer cites that exist, in order, once each."""
-    found = (int(match) for match in _CITATION.findall(answer))
-    return list(dict.fromkeys(n for n in found if 1 <= n <= source_count))
 
 
 def _ms(value: Any) -> float | None:

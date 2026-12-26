@@ -7,18 +7,37 @@
 // blockquotes, tables, rules, links and bare URLs. Citations like [2]
 // become links to the turn's source list when a citeHref callback is given.
 //
-// renderMarkdown(text, {citeHref}) returns a DocumentFragment.
+// A citeNumber callback changes the number shown. citations.py finds citations by
+// the same rules; keep them in step.
+//
+// renderMarkdown(text, {citeHref, citeNumber}) returns a DocumentFragment.
 // Also loadable in Node (module.exports) with a document passed in.
 
 (function (root) {
   "use strict";
 
-  const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+-]*)\s*$/;
+  const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})\s*([\w+-]*).*$/;
+  const NUMBERS = /^\d{1,3}(?:\s*,\s*\d{1,3})*$/;
   const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
   const RULE = /^ {0,3}([-*_])(\s*\1){2,}\s*$/;
   const QUOTE = /^ {0,3}>\s?(.*)$/;
   const LIST_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
   const TABLE_SEP = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+
+  // What emphasis can't start or end inside: escapes, inline code, links,
+  // citations and <https://...>. As _INLINE in citations.py.
+  const ATOMS = new RegExp(
+    [
+      /\\[\\`*_{}[\]()#+\-.!|~>]/,
+      /(`+)[\s\S]*?[^`]\1(?!`)/,
+      /\[[^\]]+\]\(\s*<?(?:[^\s()<>]|\([^\s()<>]*\))+>?(?:\s+"[^"]*")?\s*\)/,
+      /\[\d{1,3}(?:\s*,\s*\d{1,3})*\]/,
+      /<https?:\/\/[^\s>]+>/,
+    ]
+      .map((part) => part.source)
+      .join("|"),
+    "g",
+  );
 
   function safeUrl(url) {
     try {
@@ -71,6 +90,7 @@
 
   function makeRenderer(doc, options) {
     const citeHref = options.citeHref || null;
+    const citeNumber = options.citeNumber || ((n) => n);
 
     function el(tag, className) {
       const node = doc.createElement(tag);
@@ -94,6 +114,8 @@
     function inline(text) {
       const out = [];
       let plain = "";
+      // text with those blanked out, at the same positions, to find emphasis in.
+      const outline = text.replace(ATOMS, (atom) => "\0".repeat(atom.length));
       const flush = () => {
         if (plain) {
           out.push(doc.createTextNode(plain));
@@ -122,11 +144,16 @@
 
         if ((m = /^\[([^\]]+)\]\(\s*<?((?:[^\s()<>]|\([^\s()<>]*\))+)>?(?:\s+"[^"]*")?\s*\)/.exec(rest))) {
           const href = safeUrl(m[2]);
+          // A citation written as a link, [2](https://...), is numbered like
+          // any other.
+          const label = NUMBERS.test(m[1])
+            ? m[1].replace(/\d+/g, (n) => String(citeNumber(Number(n))))
+            : m[1];
           flush();
           if (href) {
-            out.push(link(href, inline(m[1])));
+            out.push(link(href, inline(label)));
           } else {
-            out.push(...inline(m[1]));
+            out.push(...inline(label));
           }
           i += m[0].length;
           continue;
@@ -134,7 +161,7 @@
 
         if ((m = /^\[(\d{1,3}(?:\s*,\s*\d{1,3})*)\]/.exec(rest))) {
           flush();
-          const numbers = m[1].split(",").map((n) => Number(n.trim()));
+          const numbers = m[1].split(",").map((n) => citeNumber(Number(n.trim())));
           const sup = el("sup", "cite");
           sup.append("[");
           numbers.forEach((n, index) => {
@@ -157,10 +184,11 @@
           continue;
         }
 
-        if ((m = /^<(https?:\/\/[^\s>]+)>/.exec(rest)) || (m = /^https?:\/\/[^\s<]+/.exec(rest))) {
+        if ((m = /^<(https?:\/\/[^\s>]+)>/.exec(rest)) || (m = /^https?:\/\/[^\s<[\]`\\]+/.exec(rest))) {
           let url = m[1] || m[0];
           let consumed = m[0].length;
           if (!m[1]) {
+            // Brackets end it: a citation may follow with no space.
             // Leave trailing punctuation (and an unbalanced ')') outside the link.
             const trimmed = url.replace(/[.,;:!?'"*_]+$/, "");
             consumed -= url.length - trimmed.length;
@@ -171,7 +199,7 @@
             }
           }
           const href = safeUrl(url);
-          if (href && (i === 0 || /[\s(<"']/.test(text[i - 1]))) {
+          if (href && (m[1] || i === 0 || /[\s(<"']/.test(text[i - 1]))) {
             flush();
             out.push(link(href, [doc.createTextNode(url)]));
             i += consumed;
@@ -179,31 +207,31 @@
           }
         }
 
-        if ((m = /^(\*\*|__)(?=\S)([\s\S]*?\S)\1(?![*_])/.exec(rest))) {
+        if ((m = /^(\*\*|__)(?=\S)([\s\S]*?\S)\1(?![*_])/.exec(outline.slice(i)))) {
           if (m[1] === "**" || i === 0 || !/\w/.test(text[i - 1])) {
             flush();
             const strong = el("strong");
-            strong.append(...inline(m[2]));
+            strong.append(...inline(rest.slice(2, m[0].length - 2)));
             out.push(strong);
             i += m[0].length;
             continue;
           }
         }
 
-        if ((m = /^~~(?=\S)([\s\S]*?\S)~~/.exec(rest))) {
+        if ((m = /^~~(?=\S)([\s\S]*?\S)~~/.exec(outline.slice(i)))) {
           flush();
           const del = el("del");
-          del.append(...inline(m[1]));
+          del.append(...inline(rest.slice(2, m[0].length - 2)));
           out.push(del);
           i += m[0].length;
           continue;
         }
 
-        if ((m = /^([*_])(?=[^\s*_])([\s\S]*?[^\s\\])\1(?![*_\w])/.exec(rest))) {
+        if ((m = /^([*_])(?=[^\s*_])([\s\S]*?[^\s\\])\1(?![*_\w])/.exec(outline.slice(i)))) {
           if (m[1] === "*" || i === 0 || !/\w/.test(text[i - 1])) {
             flush();
             const em = el("em");
-            em.append(...inline(m[2]));
+            em.append(...inline(rest.slice(1, m[0].length - 1)));
             out.push(em);
             i += m[0].length;
             continue;

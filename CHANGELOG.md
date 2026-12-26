@@ -7,6 +7,23 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+### Changed
+
+- The default sidebar names Part-DB as where the parts inventory comes from.
+  A sidebar an admin has saved is left as it is.
+
+### Fixed
+
+- Citations are numbered 1, 2, 3... in the order an answer makes them, in
+  the text and in the source list, instead of keeping the numbers the model
+  was given. `/api/chat` returns `context` in the same order: the cited
+  sources, then the rest.
+- Sources cited together, as in "[2, 5]", are listed under the answer, and
+  a number in brackets inside code or a link's address is no longer taken for a
+  citation. One right after a bare URL is, instead of joining the URL.
+- A code block whose opening fence has more than a language after it (such
+  as a file name) is shown as code, and emphasis no longer ends inside code.
+
 ## [0.19.0] - 2026-12-25
 
 ### Added

@@ -3,12 +3,14 @@
 Skipped where Node isn't installed; GitHub's runners have it.
 """
 
+import json
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from chat_hacksman.citations import citations
 from tests.conftest import MakeClient
 
 NODE = shutil.which("node")
@@ -17,10 +19,10 @@ HARNESS = Path(__file__).parent / "markdown_harness.js"
 needs_node = pytest.mark.skipif(NODE is None, reason="needs node")
 
 
-def render(markdown: str) -> str:
+def render(markdown: str, *args: str) -> str:
     assert NODE is not None
     result = subprocess.run(  # noqa: S603 - fixed command, input on stdin
-        [NODE, str(HARNESS)], input=markdown, capture_output=True, text=True, check=True
+        [NODE, str(HARNESS), *args], input=markdown, capture_output=True, text=True, check=True
     )
     return result.stdout
 
@@ -31,6 +33,14 @@ def test_paragraphs_and_emphasis() -> None:
     assert html == (
         "<p>Use the <strong>laser</strong> with <em>care</em> and <del>not</del> "
         "<code>code</code>. Same paragraph.</p><p>Next</p>"
+    )
+
+
+@needs_node
+def test_emphasis_does_not_end_inside_code() -> None:
+    assert render("**a `b**` c** *d*[1]") == (
+        "<p><strong>a <code>b**</code> c</strong> <em>d</em>"
+        '<sup class="cite">[<a href="#source-1">1</a>]</sup></p>'
     )
 
 
@@ -60,6 +70,43 @@ def test_citations_link_to_known_sources() -> None:
     html = render("Needs training [1]. See also [2, 3].")
     assert '<sup class="cite">[<a href="#source-1">1</a>]</sup>' in html
     assert '<sup class="cite">[<a href="#source-2">2</a>, 3]</sup>' in html
+
+
+@needs_node
+def test_citations_can_be_shown_with_another_number() -> None:
+    html = render("Needs training [1]. See also [2, 3]; `pins[1]`.", "renumber")
+    assert '<sup class="cite">[<a href="#source-2">2</a>]</sup>' in html
+    assert '<sup class="cite">[3, 4]</sup>' in html
+    assert "<code>pins[1]</code>" in html
+
+
+@needs_node
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("A [3] and [1, 2].\n\n- **b [4]**\n- c [3]", [3, 1, 2, 4]),
+        ("| a [2] | b |\n|---|---|\n| [5] | `x[1]` |", [2, 5]),
+        ("A [2](https://x.org/a[7]) and [wiki](https://x.org/b[8])[3].", [2, 3]),
+        ("See https://x.org/a[7] and <https://x.org/b[8]>[4].", [7, 4]),
+        ("A stray ` here [2]\nand ` there [3].\n\n``x ` y[9]`` [1].", [2, 3, 1]),
+        ("\\[9] \\` [1] ` [2]", [1, 2]),
+        ("```python title=x[8]\ny[9]\n```\n[2]", [2]),
+        ("```x[9]``` [2]", [2]),
+        ("~~~\n[9]\n```\n[8]\n~~~\n[2]", [2]),
+        ("1. Run:\n   ```sh\n   a[9]\n   ```\n   then [2]", [2]),
+        ("> ```\n> a[9]\n> ```\n> then [2]", [2]),
+        ("```\na[9]", []),
+        ("> ```\n> a[9]\n\nafter [2]", [2]),
+        ("- ```\n  a[9]\n\nafter [2]", [2]),
+        ("    ```\n    a [3]\n    ```\n[2]", [3, 2]),
+        ("**https://x.org/a**[2] (https://x.org/b)[3] ~https://x.org/c[4]", [2, 3, 4]),
+        ("*a `b* [9]` [2] https://x.org/a** `c** [9]`", [2]),
+        ("| a ` [2] | b ` [3] |\n|---|---|\n| c | [4] |", [2, 3, 4]),
+    ],
+)
+def test_the_page_and_the_server_find_the_same_citations(text: str, expected: list[int]) -> None:
+    assert list(dict.fromkeys(json.loads(render(text, "numbers")))) == expected
+    assert citations(text, 99) == expected
 
 
 @needs_node

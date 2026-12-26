@@ -67,7 +67,7 @@ and for anything about safety, ask a person.</p>
 
 def default_html(bot_name: str, *, parts_inventory: bool = False) -> str:
     """The sidebar's text until an admin saves their own."""
-    parts = "<li>the parts inventory: electronic components and where they are</li>\n"
+    parts = "<li>Part-DB, the parts inventory: electronic components and where they are</li>\n"
     return _DEFAULT_HTML.format(
         bot_name=html.escape(bot_name), parts=parts if parts_inventory else ""
     )

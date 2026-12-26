@@ -17,7 +17,7 @@ an OpenID Connect provider (Authentik), optionally EventManager, Part-DB (its MC
   Connect code flow with PKCE), the login page.
 - `src/chat_hacksman/server.py`: `create_app(settings)`; every HTTP endpoint; the login
   middleware and routes; the answer
-  pipeline (`prepare`: rewrite and retrieve; `finish`: check citations and log).
+  pipeline (`prepare`: rewrite and retrieve; `finish`: check and renumber citations, and log).
 - `src/chat_hacksman/rag.py`: `RagService`: embed, hybrid dense + BM25 search with RRF,
   tier/stale/superseded filter, rerank; `select_chunks`: the authority pass, then the
   diversity pass (a place for each kind of source with something good);
@@ -27,7 +27,9 @@ an OpenID Connect provider (Authentik), optionally EventManager, Part-DB (its MC
 - `src/chat_hacksman/rerank.py`: `Reranker`: rerank API client (Jina/Cohere or TEI format).
 - `src/chat_hacksman/llm.py`: `ANSWERING_RULES`; `build_system_prompt` (Now line, sources
   as `<source>` data); `LlmService`: query rewrite, chat completions, streaming, the tool
-  loop (`ToolRunner`); `citations`.
+  loop (`ToolRunner`).
+- `src/chat_hacksman/citations.py`: `citations`, `renumber_citations` (1, 2, 3... as the
+  answer cites them), by the same rules as `static/markdown.js`.
 - `docs/plans/`: plans for work in progress (time and events, EventManager's API).
 - `src/chat_hacksman/timing.py`: `StageTimer`: one chat's milliseconds per stage. The
   running per-stage tally (`/api/timings`) and each saved chat's timings are in the database.
