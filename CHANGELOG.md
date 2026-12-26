@@ -22,7 +22,7 @@ described by their git tags and commit messages.
   a number in brackets inside code or a link's address is no longer taken for a
   citation. One right after a bare URL is, instead of joining the URL.
 - A code block whose opening fence has more than a language after it (such
-  as a file name) is shown as code.
+  as a file name) is shown as code, and emphasis no longer ends inside code.
 
 ## [0.19.0] - 2026-12-25
 

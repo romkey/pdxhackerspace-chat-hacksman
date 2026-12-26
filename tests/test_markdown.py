@@ -37,6 +37,14 @@ def test_paragraphs_and_emphasis() -> None:
 
 
 @needs_node
+def test_emphasis_does_not_end_inside_code() -> None:
+    assert render("**a `b**` c** *d*[1]") == (
+        "<p><strong>a <code>b**</code> c</strong> <em>d</em>"
+        '<sup class="cite">[<a href="#source-1">1</a>]</sup></p>'
+    )
+
+
+@needs_node
 def test_raw_html_is_text() -> None:
     html = render('<script>alert(1)</script> <img src=x onerror="alert(1)">')
     assert "<script" not in html
@@ -92,6 +100,7 @@ def test_citations_can_be_shown_with_another_number() -> None:
         ("- ```\n  a[9]\n\nafter [2]", [2]),
         ("    ```\n    a [3]\n    ```\n[2]", [3, 2]),
         ("**https://x.org/a**[2] (https://x.org/b)[3] ~https://x.org/c[4]", [2, 3, 4]),
+        ("*a `b* [9]` [2] https://x.org/a** `c** [9]`", [2]),
         ("| a ` [2] | b ` [3] |\n|---|---|\n| c | [4] |", [2, 3, 4]),
     ],
 )

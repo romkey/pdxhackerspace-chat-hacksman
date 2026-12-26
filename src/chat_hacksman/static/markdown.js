@@ -24,6 +24,21 @@
   const LIST_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])\s+(.*)$/;
   const TABLE_SEP = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
 
+  // What emphasis can't start or end inside: escapes, inline code, links,
+  // citations and <https://...>. As _INLINE in citations.py.
+  const ATOMS = new RegExp(
+    [
+      /\\[\\`*_{}[\]()#+\-.!|~>]/,
+      /(`+)[\s\S]*?[^`]\1(?!`)/,
+      /\[[^\]]+\]\(\s*<?(?:[^\s()<>]|\([^\s()<>]*\))+>?(?:\s+"[^"]*")?\s*\)/,
+      /\[\d{1,3}(?:\s*,\s*\d{1,3})*\]/,
+      /<https?:\/\/[^\s>]+>/,
+    ]
+      .map((part) => part.source)
+      .join("|"),
+    "g",
+  );
+
   function safeUrl(url) {
     try {
       const parsed = new URL(url);
@@ -99,6 +114,8 @@
     function inline(text) {
       const out = [];
       let plain = "";
+      // text with those blanked out, at the same positions, to find emphasis in.
+      const outline = text.replace(ATOMS, (atom) => "\0".repeat(atom.length));
       const flush = () => {
         if (plain) {
           out.push(doc.createTextNode(plain));
@@ -190,31 +207,31 @@
           }
         }
 
-        if ((m = /^(\*\*|__)(?=\S)([\s\S]*?\S)\1(?![*_])/.exec(rest))) {
+        if ((m = /^(\*\*|__)(?=\S)([\s\S]*?\S)\1(?![*_])/.exec(outline.slice(i)))) {
           if (m[1] === "**" || i === 0 || !/\w/.test(text[i - 1])) {
             flush();
             const strong = el("strong");
-            strong.append(...inline(m[2]));
+            strong.append(...inline(rest.slice(2, m[0].length - 2)));
             out.push(strong);
             i += m[0].length;
             continue;
           }
         }
 
-        if ((m = /^~~(?=\S)([\s\S]*?\S)~~/.exec(rest))) {
+        if ((m = /^~~(?=\S)([\s\S]*?\S)~~/.exec(outline.slice(i)))) {
           flush();
           const del = el("del");
-          del.append(...inline(m[1]));
+          del.append(...inline(rest.slice(2, m[0].length - 2)));
           out.push(del);
           i += m[0].length;
           continue;
         }
 
-        if ((m = /^([*_])(?=[^\s*_])([\s\S]*?[^\s\\])\1(?![*_\w])/.exec(rest))) {
+        if ((m = /^([*_])(?=[^\s*_])([\s\S]*?[^\s\\])\1(?![*_\w])/.exec(outline.slice(i)))) {
           if (m[1] === "*" || i === 0 || !/\w/.test(text[i - 1])) {
             flush();
             const em = el("em");
-            em.append(...inline(m[2]));
+            em.append(...inline(rest.slice(1, m[0].length - 1)));
             out.push(em);
             i += m[0].length;
             continue;
