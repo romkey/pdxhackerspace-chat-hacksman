@@ -7,6 +7,8 @@ described by their git tags and commit messages.
 
 ## [Unreleased]
 
+## [0.19.1] - 2026-12-26
+
 ### Changed
 
 - The default sidebar names Part-DB as where the parts inventory comes from.
