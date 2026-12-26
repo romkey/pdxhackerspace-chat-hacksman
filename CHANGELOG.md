@@ -19,7 +19,9 @@ described by their git tags and commit messages.
   was given. `/api/chat` returns `context` in the same order: the cited
   sources, then the rest.
 - Sources cited together, as in "[2, 5]", are listed under the answer, and
-  a number in brackets inside code is no longer taken for a citation.
+  a number in brackets inside code or a URL is no longer taken for a citation.
+- A code block whose opening fence has more than a language after it (such
+  as a file name) is shown as code.
 
 ## [0.19.0] - 2026-12-25
 

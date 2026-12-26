@@ -1198,7 +1198,10 @@ def create_app(settings: Settings, services: Services | None = None) -> FastAPI:
                     if isinstance(piece, ToolActivity):
                         yield line({"type": "tool", "name": piece.name, "text": piece.text})
                     else:
-                        yield line({"type": "delta", "text": piece})
+                        # How many sources there are so far (tools add some), so
+                        # the page can tell which citations are real.
+                        count = len(prepared.context)
+                        yield line({"type": "delta", "text": piece, "sources": count})
         except LlmError as exc:
             logger.warning("Streamed chat failed: %s", exc)
             yield line({"type": "error", **failure(prepared.timer, str(exc), prepared.trace)})

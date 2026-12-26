@@ -137,6 +137,12 @@ def test_citations_are_renumbered_in_order_with_their_sources() -> None:
     ]
 
 
+def test_a_citation_written_as_a_link_keeps_its_url() -> None:
+    context = [_chunk("one"), _chunk("two")]
+    answer, _, cited = renumber_citations("See [2](https://x.org/a[1]) and [1].", context)
+    assert (answer, cited) == ("See [1](https://x.org/a[1]) and [2].", [1, 2])
+
+
 @pytest.mark.parametrize(
     "code",
     [

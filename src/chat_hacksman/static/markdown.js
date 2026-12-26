@@ -7,7 +7,8 @@
 // blockquotes, tables, rules, links and bare URLs. Citations like [2]
 // become links to the turn's source list when a citeHref callback is given.
 //
-// A citeNumber callback changes the number shown.
+// A citeNumber callback changes the number shown. llm.py finds citations by
+// the same rules; keep them in step.
 //
 // renderMarkdown(text, {citeHref, citeNumber}) returns a DocumentFragment.
 // Also loadable in Node (module.exports) with a document passed in.
@@ -15,7 +16,8 @@
 (function (root) {
   "use strict";
 
-  const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([\w+-]*)\s*$/;
+  const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})\s*([\w+-]*).*$/;
+  const NUMBERS = /^\d{1,3}(?:\s*,\s*\d{1,3})*$/;
   const HEADING = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
   const RULE = /^ {0,3}([-*_])(\s*\1){2,}\s*$/;
   const QUOTE = /^ {0,3}>\s?(.*)$/;
@@ -125,11 +127,16 @@
 
         if ((m = /^\[([^\]]+)\]\(\s*<?((?:[^\s()<>]|\([^\s()<>]*\))+)>?(?:\s+"[^"]*")?\s*\)/.exec(rest))) {
           const href = safeUrl(m[2]);
+          // A citation written as a link, [2](https://...), is numbered like
+          // any other.
+          const label = NUMBERS.test(m[1])
+            ? m[1].replace(/\d+/g, (n) => String(citeNumber(Number(n))))
+            : m[1];
           flush();
           if (href) {
-            out.push(link(href, inline(m[1])));
+            out.push(link(href, inline(label)));
           } else {
-            out.push(...inline(m[1]));
+            out.push(...inline(label));
           }
           i += m[0].length;
           continue;

@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import re
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from time import perf_counter
@@ -78,13 +78,24 @@ Rewrite the user's last message as one standalone search query, using the \
 conversation only to fill in what the message refers to. Reply with the query \
 alone, no quotes or explanation. If the message already stands alone, repeat it."""
 
-# A citation, [2] or [2, 5], as static/markdown.js reads it; or code (fenced or
-# inline), matched first so that an index like pins[2] in it is left alone.
-_CODE_OR_CITATION = re.compile(
-    r"^ {0,3}(?P<fence>`{3,}|~{3,})[^\n]*\n.*?(?:^\s*(?P=fence)|\Z)"
-    r"|(?P<ticks>(?<!`)`+(?!`)).*?(?<!`)(?P=ticks)(?!`)"
-    r"|(?<!\\)\[(?P<numbers>\d{1,3}(?:\s*,\s*\d{1,3})*)\]",
-    re.DOTALL | re.MULTILINE,
+# Where the citations in an answer are, by the rules static/markdown.js renders
+# it with; tests/test_markdown.py compares the two. A fence may be in a list
+# item or a quote.
+_FENCE = re.compile(
+    r"(?P<prefix>[\s>]*(?:(?:[-*+]|\d{1,9}[.)])\s+)?)"
+    r"(?P<fence>`{3,}(?=[^`]*$)|~{3,})"
+)
+_NUMBERS = r"\d{1,3}(?:\s*,\s*\d{1,3})*"
+# Within a line: a citation, [2] or [2, 5], or a link with one as its label,
+# [2](https://...); and what has to be passed over whole, because brackets in
+# it are not citations (escapes, inline code, other links, URLs).
+_INLINE = re.compile(
+    r"\\[\\`*_{}\[\]()#+\-.!|~>]"
+    r"|(?P<ticks>`+).*?[^`](?P=ticks)(?!`)"
+    r"|\[(?P<label>[^\]]+)\]"
+    r"(?P<target>\(\s*<?(?:[^\s()<>]|\([^\s()<>]*\))+>?(?:\s+\"[^\"]*\")?\s*\))"
+    rf"|\[(?P<numbers>{_NUMBERS})\]"
+    r"|(?<![^\s(<\"'*_~|])https?://[^\s<]+"
 )
 
 
@@ -339,15 +350,43 @@ def build_system_prompt(
     )
 
 
+def _map_citations(answer: str, new_number: Callable[[int], int]) -> str:
+    """The answer with new_number applied to each number it cites, in order."""
+
+    def replace(match: re.Match[str]) -> str:
+        numbers = match["numbers"] or match["label"]
+        if not numbers or not re.fullmatch(_NUMBERS, numbers):
+            return match[0]
+        changed = re.sub(r"\d+", lambda n: str(new_number(int(n[0]))), numbers)
+        return f"[{changed}]{match['target'] or ''}"
+
+    lines: list[str] = []
+    fence = ""  # of the code block the line is in
+    margin = ""  # what may come before the fence that closes it
+    for line in answer.split("\n"):
+        if fence:
+            if line.lstrip(margin).startswith(fence):
+                fence = ""
+        elif opening := _FENCE.match(line):
+            fence = opening["fence"]
+            margin = " \t>" if ">" in opening["prefix"] else " \t"
+        else:
+            line = _INLINE.sub(replace, line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def citations(answer: str, source_count: int) -> list[int]:
     """The source numbers the answer cites that exist, in order, once each."""
-    found = (
-        int(number)
-        for match in _CODE_OR_CITATION.finditer(answer)
-        if match["numbers"]
-        for number in match["numbers"].split(",")
-    )
-    return list(dict.fromkeys(n for n in found if 1 <= n <= source_count))
+    found: dict[int, None] = {}
+
+    def note(number: int) -> int:
+        if 1 <= number <= source_count:
+            found[number] = None
+        return number
+
+    _map_citations(answer, note)
+    return list(found)
 
 
 def renumber_citations(
@@ -358,15 +397,10 @@ def renumber_citations(
     rest), and the numbers now cited. A number with no source stays as it is."""
     cited = citations(answer, len(context))
     new_numbers = {old: new for new, old in enumerate(cited, start=1)}
-
-    def replace(match: re.Match[str]) -> str:
-        if not match["numbers"]:
-            return match[0]
-        return re.sub(r"\d+", lambda n: str(new_numbers.get(int(n[0]), n[0])), match[0])
-
     sources = [context[n - 1] for n in cited]
     sources += [chunk for n, chunk in enumerate(context, start=1) if n not in new_numbers]
-    return _CODE_OR_CITATION.sub(replace, answer), sources, list(new_numbers.values())
+    renumbered = _map_citations(answer, lambda n: new_numbers.get(n, n))
+    return renumbered, sources, list(new_numbers.values())
 
 
 def _ms(value: Any) -> float | None:

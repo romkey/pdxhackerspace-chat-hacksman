@@ -1129,7 +1129,7 @@ function updateTurn(turn) {
     // citations; number them the same way while it is still being written.
     const numbers = new Map();
     const citeNumber = (n) => {
-      if (turn.pending && !numbers.has(n)) {
+      if (turn.pending && n >= 1 && n <= (turn.sourceCount || 0) && !numbers.has(n)) {
         numbers.set(n, numbers.size + 1);
       }
       return numbers.get(n) ?? n;
@@ -1411,6 +1411,7 @@ async function readChatStream(response, turn) {
       const event = JSON.parse(line);
       if (event.type === "delta") {
         turn.answer += event.text;
+        turn.sourceCount = event.sources;
         refreshTurn(turn);
       } else if (event.type === "tool") {
         turn.answer = "";
